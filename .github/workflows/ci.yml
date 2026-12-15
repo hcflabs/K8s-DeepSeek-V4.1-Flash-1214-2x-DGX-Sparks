@@ -21,6 +21,7 @@ jobs:
           helm template ci chart "${V[@]}" --set auth.apiKey=test > /dev/null
           helm template ci chart "${V[@]}" --set prepare.enabled=false > /dev/null
           helm template ci chart "${V[@]}" --set vision.enabled=false > /dev/null
+          helm template ci chart "${V[@]}" --set model.variant=derisked > /dev/null
           helm template ci chart "${V[@]}" --set rankSecret.existingSecret=mine > /dev/null
           helm template ci chart "${V[@]}" --set topology.pairWatch.seconds=0 --set topology.fabric.workerAddr= > /dev/null
           if helm template ci chart > /dev/null 2>&1; then echo "chart must require site values"; exit 1; fi
@@ -30,6 +31,7 @@ jobs:
           refuse --set serving.pool=0
           refuse --set serving.reasoningEffort=max
           refuse --set engine.kvSplit=2
+          refuse --set model.variant=abliterated
           refuse --set topology.fabric.gidIndex=null
           refuse --set topology.fabric.workerAddr=
           [[ -z "$(helm template ci chart "${V[@]}" --set vision.enabled=false | yq 'select(.kind == "ConfigMap" and .metadata.name == "*-vision") | .metadata.name')" ]] ||
@@ -76,6 +78,17 @@ jobs:
             check "$r" TF_DSV41_LOOKUP "" --set engine.env.TF_DSV41_LOOKUP=null
             check "$r" TF_X 7 --set engine.env.TF_X=7
           done
+          check leader TENSORFOLD_SERVED_MODEL_NAME DeepSeek-V4.1-Flash-1214
+          check leader TENSORFOLD_SERVED_MODEL_NAME DeepSeek-V4.1-Flash-1214-DERISKED --set model.variant=derisked
+          check leader TENSORFOLD_SERVED_MODEL_NAME mine --set model.variant=derisked --set model.servedName=mine
+          # model.variant derisked: its own checkpoint folder and engine state, everywhere the checkpoint is mounted
+          mounts() { helm template ci chart "${V[@]}" "$@" |
+            yq -N 'select(.kind == "Deployment") | .spec.template.spec | (.initContainers[], .containers[]) | .volumeMounts[] | select(.name == "models" and .subPath != null) | .mountPath + "=" + .subPath' | LC_ALL=C sort -u; }
+          want=(/assets=data/assets-ctx1048576 /cache=data/derisked/cache /engram=data/engram-r0 /engram=data/engram-r1
+                /model=checkpoint-derisked /prepared=data/derisked/prepared /ref=ref/tensorfold
+                /sessions=data/derisked/sessions /tools=ref/tools)
+          diff <(printf '%s\n' "${want[@]}") <(mounts --set model.variant=derisked) || { echo "derisked mounts differ"; exit 1; }
+          [[ "$(mounts | grep -c 'derisked')" == 0 ]] || { echo "stock must mount no derisked folder"; exit 1; }
           check leader TENSORFOLD_NODE_RANK 0
           check worker TENSORFOLD_NODE_RANK 1
           [[ -z "$(env_of worker TENSORFOLD_API_KEYS --set auth.apiKey=x)" ]] || { echo "the worker must not get the API keys"; exit 1; }

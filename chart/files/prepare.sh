@@ -9,7 +9,8 @@
 # worker; here each node's init container writes its own. Every step skips work
 # already done, so a restart costs seconds (plus the AOT enumeration).
 #
-#   /model    = checkpoint/                the EXL3 mul1 checkpoint (read-only)
+#   /model    = checkpoint/                the EXL3 mul1 checkpoint (read-only; checkpoint-derisked/
+#                                          for model.variant derisked)
 #   /engram   = data/engram-r<rank>/        engram-l{1,14}-r<rank>of2.bin (tf-dsv41-engram-pack, ~94 GiB)
 #   /assets   = data/assets-ctx<CONTEXT>/   engram-token-map.bin (tf-dsv41-token-map),
 #                                          rope.bin (CONTEXT + 2048 rows), sigs.json,
@@ -17,11 +18,12 @@
 #                                          enumerated by tf-dsv41-assets aot-needs under the
 #                                          pod's engine environment, compiled on the GPU)
 #   /ref, /tools = ref/tensorfold, ref/tools   the build-only reference trees (read-only)
-#   data/prepared, data/sessions, data/cache   created for the engine
+#   <state>/prepared, sessions, cache      created for the engine (data/, or data/derisked/)
 #
 # Env (set by the chart): the engine's variables (dsv41_engine_env, as on the ranks),
 #   TENSORFOLD_NODE_RANK, TENSORFOLD_ROOT (default /models), TENSORFOLD_ENGRAM_SUB,
-#   TENSORFOLD_CONTEXT, TENSORFOLD_MIN_FREE_GIB (disk floor before packing Engram).
+#   TENSORFOLD_CONTEXT, TENSORFOLD_MIN_FREE_GIB (disk floor before packing Engram),
+#   TENSORFOLD_CHECKPOINT_SUB, TENSORFOLD_STATE_SUB (model.variant's folders).
 set -euo pipefail
 
 RANK="${TENSORFOLD_NODE_RANK:?TENSORFOLD_NODE_RANK must be set}"
@@ -29,6 +31,8 @@ ROOT="${TENSORFOLD_ROOT:-/models}"
 ENGRAM_SUB="${TENSORFOLD_ENGRAM_SUB:-data/engram-r${RANK}}"
 CONTEXT="${TENSORFOLD_CONTEXT:?TENSORFOLD_CONTEXT must be set}"
 MIN_FREE_GIB="${TENSORFOLD_MIN_FREE_GIB:-110}"
+CKPT_SUB="${TENSORFOLD_CHECKPOINT_SUB:-checkpoint}"   # checkpoint-derisked for model.variant derisked
+STATE_SUB="${TENSORFOLD_STATE_SUB:-data}"            # the variant's engine state (prepared, sessions, cache)
 
 ESRC="${ROOT}/engram-src"
 EOUT="${ROOT}/${ENGRAM_SUB}"
@@ -41,13 +45,13 @@ die() { log "FATAL: $*"; exit 1; }
 
 [[ "${RANK}" == 0 || "${RANK}" == 1 ]] || die "TENSORFOLD_NODE_RANK is 0 or 1, not ${RANK}"
 [[ "${CONTEXT}" =~ ^[1-9][0-9]*$ ]] || die "TENSORFOLD_CONTEXT is a positive integer, not ${CONTEXT}"
-mkdir -p "${ROOT}/data/prepared" "${ROOT}/data/sessions" "${ROOT}/data/cache/calib" "${A}/aot"
+mkdir -p "${ROOT}/${STATE_SUB}/prepared" "${ROOT}/${STATE_SUB}/sessions" "${ROOT}/${STATE_SUB}/cache/calib" "${A}/aot"
 
 # ── 1. the checkpoint (upstream prepare.sh step 3: an EXL3 mul1 checkpoint) ──
 for f in config.json tokenizer.json model.safetensors.index.json; do
-  [[ -s "/model/${f}" ]] || die "the checkpoint is missing ${f} (run scripts/prepare-model.sh for this node)"
+  [[ -s "/model/${f}" ]] || die "${CKPT_SUB}/ is missing ${f} (run scripts/prepare-model.sh$([[ "${CKPT_SUB}" == checkpoint ]] || echo " --variant derisked") for this node)"
 done
-[[ -f "${ROOT}/checkpoint.ref" ]] && log "checkpoint: $(cat "${ROOT}/checkpoint.ref")"
+[[ -f "${ROOT}/${CKPT_SUB}.ref" ]] && log "checkpoint: $(cat "${ROOT}/${CKPT_SUB}.ref") (${CKPT_SUB}/)"
 python3 -I -c '
 import json, sys
 q = json.load(open(sys.argv[1])).get("quantization_config") or {}

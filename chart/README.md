@@ -55,6 +55,15 @@ template` does not) get a new one each render: set `rankSecret.existingSecret`
 to a Secret you manage (`head -c 32 /dev/urandom | base64`, key `rank-secret`)
 for GitOps.
 
+## Model variant
+
+`model.variant: stock` (default) serves upstream's checkpoint from `checkpoint/`;
+`derisked` serves Mia-AiLab's DERISKED EXL3 build (the uncensored choice) from
+`checkpoint-derisked/`, as `DeepSeek-V4.1-Flash-1214-DERISKED`, with its own
+engine state in `data/derisked/`. Engram tables and assets are shared. Fetch it
+with `scripts/prepare-model.sh --variant derisked` (or `both`, to switch by a
+values change).
+
 ## Required values
 
 `topology.fabric.masterAddr`, `.workerAddr`, `.interface`, `.rdmaDevice`,

@@ -60,7 +60,7 @@ die() { log "FATAL: $*"; exit 1; }
 # ── 1. inputs written by scripts/prepare-model.sh and the prepare init container ──
 [[ "${RANK}" == 0 || "${RANK}" == 1 ]] || die "TENSORFOLD_NODE_RANK is 0 or 1, not ${RANK}"
 [[ "${TF_TP_RANK:-}" == "${RANK}" ]] || die "TF_TP_RANK (${TF_TP_RANK:-unset}) is not this rank (${RANK})"
-[[ -s /model/config.json && -s /model/model.safetensors.index.json ]] || die "no checkpoint at /model (run scripts/prepare-model.sh for this node)"
+[[ -s /model/config.json && -s /model/model.safetensors.index.json ]] || die "no checkpoint at /model (run scripts/prepare-model.sh for this node; model.variant=${TENSORFOLD_VARIANT:-stock})"
 for l in 1 14; do
   [[ -s "/engram/engram-l${l}-r${RANK}of2.bin" ]] || die "no packed Engram table /engram/engram-l${l}-r${RANK}of2.bin: did the prepare init container run?"
 done
@@ -95,6 +95,7 @@ else
   CMD=(tf-dsv41 follow /model /assets)
 fi
 
+log "model: ${TENSORFOLD_VARIANT:-stock} (${SERVED_NAME})"
 log "exec: ${CMD[*]}"
 log "env: $(env | grep -E '^(TF_|TENSORFOLD_TOOL|NCCL_|HF_HUB)' | grep -v '^TF_RANK_SECRET' | LC_ALL=C sort | tr '\n' ' ')"
 if [[ -n "${DRY_RUN}" ]]; then log "check-all: not launching"; exit 0; fi
