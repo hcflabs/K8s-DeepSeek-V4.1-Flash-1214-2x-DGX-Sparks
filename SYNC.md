@@ -4,8 +4,8 @@ Derived from `MiaAI-Lab/DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks` (git remote
 `upstream`, read-only). This repository started as a copy of it; the Docker
 launcher was replaced by a Helm chart.
 
-- **Pinned upstream ref:** `main` at `209f390` (2026-12-15; 74 engine patches,
-  `zig/patches-upstream/0001`-`0074`, and 2 inputs patches in
+- **Pinned upstream ref:** `main` at `67f7fe4` (2026-12-15; 76 engine patches,
+  `zig/patches-upstream/0001`-`0076`, and 2 inputs patches in
   `zig/patches-inputs/`, which upstream's Dockerfile no longer applies).
 - **Engine:** upstream [ashhart/TensorFold](https://github.com/ashhart/TensorFold)
   at `TF_REF` `83b5b7f1`; Zig 0.17.0 on `nvcr.io/nvidia/pytorch:26.07-py3`. The
@@ -80,7 +80,7 @@ Differences, on purpose:
 
 ```bash
 git fetch upstream
-git diff 209f390 upstream/main --stat -- zig scripts/config.sh start.sh scripts/prepare.sh scripts/generate_assets.sh tools/vision
+git diff 67f7fe4 upstream/main --stat -- zig scripts/config.sh start.sh scripts/prepare.sh scripts/generate_assets.sh tools/vision
 ```
 
 - `zig/**`: take it (`git checkout upstream/main -- zig`), then

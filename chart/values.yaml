@@ -11,7 +11,7 @@ image:
   # Built from zig/ by scripts/build-image.sh (or the image workflow): upstream
   # publishes none. The tag is scripts/image-tag.sh's (CI checks it matches).
   repository: ghcr.io/hcflabs/dsv41-flash-1214-tensorfold
-  tag: "dsv41-mul1-tp2-c2340e605303"
+  tag: "dsv41-mul1-tp2-9138fe74f19f"
   digest: ""            # optional immutable pin, e.g. "sha256:..."
   pullPolicy: IfNotPresent
 imagePullSecrets: []
@@ -88,7 +88,7 @@ rankSecret:
 
 serving:
   context: 1048576       # CONTEXT: positions one request may use (the model's window at most)
-  pool: 2097152          # POOL_TOKENS: the shared FP8 MLA KV pool (3.50 GiB a rank at 2,097,152)
+  pool: 1572864          # POOL_TOKENS: the shared FP8 MLA KV pool (1.5M tokens: leaves RAM headroom)
   parallelRequests: 4    # PARALLEL: streams sharing the pool (1-16)
   maxTokens: 32768       # MAX_TOKENS: a reply's budget when a request sets none
   thinking: true         # THINKING (false: --no-thinking)
@@ -123,6 +123,7 @@ engine:
   stallExitS: 300        # STALL_EXIT_S (TF_DSV41_STALL_EXIT_S)
   sessions:
     enabled: true        # SESSIONS: kept conversation state, in RAM and on disk (data/sessions)
+    slots: 1             # SESSION_SLOTS (TF_DSV41_SESSION_SLOTS): 1 keeps prefix KV caching working
     ramMiB: 256          # SESSION_RAM_MIB
     diskGiB: 64          # SESSION_DISK_GIB
   # Every other variable of upstream's dsv41_engine_env, with upstream's defaults,
@@ -244,7 +245,7 @@ memory:
   # Upstream's guards: a Spark that runs out of unified memory freezes.
   minAvailGiB: 110       # MIN_AVAIL_GIB: refuse to start below it (0: off)
   minAvailWaitS: 120     # MIN_AVAIL_WAIT_S
-  guardGiB: "2.5"        # MEMGUARD_GIB: kill the engine below it (0: off)
+  guardGiB: "2.0"        # MEMGUARD_GIB: kill the engine below it (0: off)
   guardHoldS: "4"        # MEMGUARD_HOLD_S
   guardHardGiB: "1"      # MEMGUARD_HARD_GIB
 

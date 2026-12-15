@@ -120,6 +120,7 @@ Returns YAML of a map; callers render it sorted with dsv41.envList.
   "TF_DSV41_GRAPHS" (include "dsv41.bool" $e.graphs)
   "TF_DSV41_KV_SPLIT" (toString $e.kvSplit)
   "TF_DSV41_SESSIONS" (include "dsv41.bool" $e.sessions.enabled)
+  "TF_DSV41_SESSION_SLOTS" (toString $e.sessions.slots)
   "TF_DSV41_SESSION_RAM_MIB" (toString $e.sessions.ramMiB)
   "TF_DSV41_SESSION_DISK" "/sessions"
   "TF_DSV41_SESSION_DISK_GIB" (toString $e.sessions.diskGiB)
