@@ -6,6 +6,10 @@
 #
 #   checkpoint/   Mia-AiLab/DeepSeek-V4.1-Flash-1214-EXL3-v3-2.9bpw (EXL3 1.7.1
 #                 mul1, 2.92 bpw, ~198 GiB, pinned revision): upstream's MODEL_DIR
+#   checkpoint-derisked/  with --variant derisked (or both):
+#                 Mia-AiLab/DeepSeek-V4.1-Flash-1214-DERISKED-EXL3-v3-2.9bpw (the same
+#                 quantization of Blackfrost Research's DERISKED weights, ~198 GiB,
+#                 pinned revision), for the chart's model.variant: derisked
 #   engram-src/   Engram's n-gram tables: shards 47 and 48 of the base model
 #                 deepseek-ai/DeepSeek-V4.1-Flash-1214, its index and config
 #                 (~189 GiB, pinned revision, sizes checked against the model card)
@@ -26,6 +30,7 @@
 # Options:
 #   --models-dir DIR   weights root on each node (REQUIRED, e.g. /data/models)
 #   --name NAME        directory under DIR (default: DeepSeek-V4.1-Flash-1214)
+#   --variant V        stock (default), derisked, or both: which checkpoint(s) to fetch
 #   --verify-sha       also sha256 Engram's two shards (minutes of reading 189 GiB)
 #   --dry-run          print what would run on each host and stop
 #   -h, --help
@@ -38,6 +43,7 @@ set -euo pipefail
 
 MODELS_DIR=""
 NAME="DeepSeek-V4.1-Flash-1214"
+VARIANT=stock
 VERIFY_SHA=0
 DRY=0
 HOSTS=()
@@ -46,6 +52,8 @@ HOSTS=()
 # upstream's MODEL_DIR, a local folder there; pinned here to its Hub revision).
 MODEL="Mia-AiLab/DeepSeek-V4.1-Flash-1214-EXL3-v3-2.9bpw"
 MODEL_REV="d6b31baf100cc5952ca854a1111f7bbf0bf7545f"
+DERISKED="Mia-AiLab/DeepSeek-V4.1-Flash-1214-DERISKED-EXL3-v3-2.9bpw"
+DERISKED_REV="f5258388af44e7e4bd6f4dbdb39e647887e28b1b"
 ENGRAM_ID="deepseek-ai/DeepSeek-V4.1-Flash-1214"
 ENGRAM_REV="1589ebaad349c28fa53ee02584ff0b48c1728522"
 ENGRAM_47="model-00047-of-00048.safetensors"
@@ -66,6 +74,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --models-dir) MODELS_DIR="${2:?}"; shift 2 ;;
     --name) NAME="${2:?}"; shift 2 ;;
+    --variant) VARIANT="${2:?}"; shift 2 ;;
     --verify-sha) VERIFY_SHA=1; shift ;;
     --dry-run) DRY=1; shift ;;
     -h | --help) usage; exit 0 ;;
@@ -77,10 +86,18 @@ done
 [[ -n "${MODELS_DIR}" ]] || { echo "error: --models-dir is required" >&2; usage >&2; exit 2; }
 [[ ${#HOSTS[@]} -ge 1 ]] || { echo "error: give at least one user@host (normally both Sparks)" >&2; usage >&2; exit 2; }
 [[ "${NAME}" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "error: --name is one directory name" >&2; exit 2; }
+[[ "${VARIANT}" =~ ^(stock|derisked|both)$ ]] || { echo "error: --variant is stock, derisked or both" >&2; exit 2; }
 ROOT="${MODELS_DIR%/}/${NAME}"
+# "<repo> <revision> <folder>" per checkpoint to fetch
+CKPTS=()
+[[ "${VARIANT}" == derisked ]] || CKPTS+=("${MODEL} ${MODEL_REV} checkpoint")
+[[ "${VARIANT}" == stock ]] || CKPTS+=("${DERISKED} ${DERISKED_REV} checkpoint-derisked")
 
 echo "root:        ${ROOT}   (chart: weights.hostPath.leader / .worker)"
-echo "checkpoint:  ${MODEL} @${MODEL_REV:0:12} -> ${ROOT}/checkpoint"
+for c in "${CKPTS[@]}"; do
+  read -r repo rev dir <<<"${c}"
+  echo "checkpoint:  ${repo} @${rev:0:12} -> ${ROOT}/${dir}"
+done
 echo "engram:      ${ENGRAM_ID} @${ENGRAM_REV:0:12} (${ENGRAM_47}, ${ENGRAM_48}) -> ${ROOT}/engram-src"
 echo "ref tree:    ${TF_REPO} @${REF_TF_REV:0:12} + reference patches @${REF_PATCHES_REV:0:12} -> ${ROOT}/ref/tensorfold"
 echo "ref tools:   ${REF_RECIPE_REPO} @${REF_RECIPE_REV:0:12} engine/zig/tools/zig -> ${ROOT}/ref/tools"
@@ -101,27 +118,33 @@ fi
 HF="\$VENV/bin/hf"
 sudo mkdir -p '${ROOT}'
 sudo chown "\$(id -u):\$(id -g)" '${ROOT}'
-mkdir -p '${ROOT}/checkpoint' '${ROOT}/engram-src' '${ROOT}/ref' '${ROOT}/data'
+mkdir -p '${ROOT}/engram-src' '${ROOT}/ref' '${ROOT}/data'
 # data/ is written by the root init container; keep the inputs ours so a re-run can update them.
-sudo chown -R "\$(id -u):\$(id -g)" '${ROOT}/checkpoint' '${ROOT}/engram-src' '${ROOT}/ref'
+sudo chown -R "\$(id -u):\$(id -g)" '${ROOT}/engram-src' '${ROOT}/ref'
 
 free=\$(df -B1 --output=avail '${ROOT}' | tail -1)
 have=\$(du -sb '${ROOT}' | cut -f1)
-need=\$(( 500 * 1024 * 1024 * 1024 ))
+need=\$(( (300 + 200 * ${#CKPTS[@]}) * 1024 * 1024 * 1024 ))
 if [ \$(( free + have )) -lt \$need ]; then
   echo "[\$H] only \$(( free / 1073741824 )) GiB free under ${ROOT}; ~480 GiB needed, plus the engine's data/prepared and data/sessions" >&2; exit 1
 fi
 
-echo "[\$H] checkpoint: ${MODEL} @${MODEL_REV:0:8} (~198 GiB the first time; resumes)"
-"\$HF" download '${MODEL}' --revision '${MODEL_REV}' --local-dir '${ROOT}/checkpoint' --max-workers 16 >/dev/null
-for f in config.json tokenizer.json model.safetensors.index.json; do
-  test -s '${ROOT}/checkpoint/'\$f || { echo "[\$H] checkpoint \$f missing" >&2; exit 1; }
-done
-python3 -I -c '
+fetch_checkpoint() {   # <repo> <revision> <folder under the root>
+  C='${ROOT}/'\$3
+  mkdir -p "\$C"; sudo chown -R "\$(id -u):\$(id -g)" "\$C"
+  echo "[\$H] checkpoint: \$1 @\$(echo \$2 | cut -c1-8) -> \$3/ (~198 GiB the first time; resumes)"
+  "\$HF" download "\$1" --revision "\$2" --local-dir "\$C" --max-workers 16 >/dev/null
+  for f in config.json tokenizer.json model.safetensors.index.json; do
+    test -s "\$C/\$f" || { echo "[\$H] \$3/\$f missing" >&2; exit 1; }
+  done
+  python3 -I -c '
 import json, sys
 q = json.load(open(sys.argv[1])).get("quantization_config") or {}
 assert q.get("quant_method") == "exl3" and q.get("codebook") == "mul1", "not an EXL3 mul1 checkpoint: %s" % q
-' '${ROOT}/checkpoint/config.json' || { echo "[\$H] ${ROOT}/checkpoint is not EXL3 mul1" >&2; exit 1; }
+' "\$C/config.json" || { echo "[\$H] \$C is not EXL3 mul1" >&2; exit 1; }
+  printf '%s\\n' "\$1@\$2" > '${ROOT}/'"\$3.ref"
+}
+$(for c in "${CKPTS[@]}"; do echo "fetch_checkpoint ${c}"; done)
 
 echo "[\$H] engram: ${ENGRAM_47}, ${ENGRAM_48} of ${ENGRAM_ID} @${ENGRAM_REV:0:8} (~189 GiB the first time; resumes)"
 "\$HF" download '${ENGRAM_ID}' --revision '${ENGRAM_REV}' --local-dir '${ROOT}/engram-src' --max-workers 8 \\
@@ -172,7 +195,6 @@ for f in triton_fill.py dsv41_rope_tables.py dsv41_triton_options.json; do
   test -f "\$T/\$f" || { echo "[\$H] \$T/\$f missing: remove \$T and re-run" >&2; exit 1; }
 done
 
-printf '%s\n' '${MODEL}@${MODEL_REV}' > '${ROOT}/checkpoint.ref'
 printf '%s\n' '${ENGRAM_ID}@${ENGRAM_REV}' > '${ROOT}/engram.ref'
 echo "[\$H] done: \$(du -shL '${ROOT}' | cut -f1) in ${ROOT}"
 REMOTE

@@ -53,6 +53,13 @@ launcher was replaced by a Helm chart.
 
 Differences, on purpose:
 
+- **`model.variant: derisked`** is not upstream's: it swaps the checkpoint for
+  `Mia-AiLab/DeepSeek-V4.1-Flash-1214-DERISKED-EXL3-v3-2.9bpw` (`f5258388`, same
+  EXL3 mul1 2.92 bpw recipe, Blackfrost Research's DERISKED base). Its Engram
+  shards are bit-identical to the base model's, so `engram-src/`, the packed
+  tables and the assets are shared; the engine's weight-derived state
+  (`/prepared`, `/sessions`, `/cache`) lives in `data/derisked/`, so the two
+  variants never read each other's caches. Upstream's measurements do not cover it.
 - **No NFS.** Each node has its own checkpoint, Engram shards and packed tables.
 - **No link detection.** NCCL and the RoCE wire use `topology.fabric.rdmaDevice`
   (`TF_TP_ROCE_HCA`, `NCCL_IB_HCA`) and `gidIndex` as given, the same value on

@@ -17,16 +17,26 @@ image:
 imagePullSecrets: []
 
 model:
-  servedName: DeepSeek-V4.1-Flash-1214   # SERVED_NAME
+  # Which checkpoint the pair serves (scripts/prepare-model.sh --variant fetches it):
+  #   stock     Mia-AiLab/DeepSeek-V4.1-Flash-1214-EXL3-v3-2.9bpw (upstream's recipe)
+  #   derisked  Mia-AiLab/DeepSeek-V4.1-Flash-1214-DERISKED-EXL3-v3-2.9bpw: the same
+  #             EXL3 mul1 2.92 bpw quantization of Blackfrost Research's DERISKED
+  #             weights (refusal removal by domain weight modification, no SFT), the
+  #             uncensored choice. Same Engram shards, assets and kernels as stock;
+  #             its own checkpoint-derisked/ and engine state (data/derisked/).
+  #             Upstream's measurements do not cover it.
+  variant: stock
+  servedName: ""         # SERVED_NAME ("": DeepSeek-V4.1-Flash-1214, or -1214-DERISKED for derisked)
 
 weights:
   # REQUIRED. The root scripts/prepare-model.sh fills on each node:
-  #   checkpoint/   the EXL3 mul1 checkpoint (MODEL_DIR, ~198 GiB)
+  #   checkpoint/   the EXL3 mul1 checkpoint (MODEL_DIR, ~198 GiB); model.variant
+  #                 derisked reads checkpoint-derisked/ instead (--variant derisked)
   #   engram-src/   Engram shards 47 and 48 of the base model (~189 GiB)
   #   ref/          the build-only Triton/RoPE reference trees (git, pinned)
   # The prepare init container adds data/ (the rank's packed Engram tables ~94 GiB,
   # the runtime assets); the engine writes data/prepared, data/sessions and
-  # data/cache. Plan ~600 GB on each node.
+  # data/cache (data/derisked/* for that variant). Plan ~600 GB on each node.
   hostPath:
     leader: ""
     worker: ""

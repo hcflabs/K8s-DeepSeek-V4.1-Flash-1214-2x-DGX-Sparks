@@ -12,7 +12,8 @@ Defaults are upstream's unless noted.
 | `THINKING` | `serving.thinking` | true | `--no-thinking` when off |
 | `REASONING_EFFORT` | `serving.reasoningEffort` | high | `--reasoning-effort` |
 | `DRAFTS` | `serving.drafts` | true | `TF_DSV41_DRAFTS`, `_SLOT_DRAFTS`, `_SPEC_DRAFT`, `_DRAFT_GRAPHS`; rank 0 `--no-drafts` when off |
-| `SERVED_NAME` | `model.servedName` | DeepSeek-V4.1-Flash-1214 | `--name` |
+| `MODEL_DIR` (which checkpoint) | `model.variant` (+ `scripts/prepare-model.sh --variant`) | stock | `stock`: `checkpoint/`; `derisked`: `checkpoint-derisked/` (Mia-AiLab's DERISKED EXL3 v3 2.9 bpw) and its own `data/derisked/{prepared,sessions,cache}`; `TENSORFOLD_VARIANT` |
+| `SERVED_NAME` | `model.servedName` | "" (`DeepSeek-V4.1-Flash-1214`, `-DERISKED` for derisked) | `--name` |
 | `PORT` | `service.port` | 8888 | `--port` (`hostNetwork`: the leader node's port) |
 | `HOST` | — | 0.0.0.0 | `--host` (fixed) |
 | extra `./start.sh` args | `serving.extraArgs` | "" | appended to rank 0's serve command |

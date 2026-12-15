@@ -62,6 +62,17 @@ app.kubernetes.io/component: {{ .component }}
 {{- if not (kindIs "invalid" .) }}{{ toString . }}{{ end -}}
 {{- end -}}
 
+{{/* model.variant's checkpoint folder, engine-state folder and default served name. */}}
+{{- define "dsv41.ckptSub" -}}
+{{- ternary "checkpoint-derisked" "checkpoint" (eq .Values.model.variant "derisked") -}}
+{{- end -}}
+{{- define "dsv41.stateSub" -}}
+{{- ternary "data/derisked" "data" (eq .Values.model.variant "derisked") -}}
+{{- end -}}
+{{- define "dsv41.servedName" -}}
+{{- .Values.model.servedName | default (ternary "DeepSeek-V4.1-Flash-1214-DERISKED" "DeepSeek-V4.1-Flash-1214" (eq .Values.model.variant "derisked")) -}}
+{{- end -}}
+
 {{/* Where a rank's derived inputs live under the node's root (weights.hostPath.*). */}}
 {{- define "dsv41.assetsSub" -}}
 {{- printf "data/assets-ctx%d" (int .Values.serving.context) -}}
@@ -77,6 +88,7 @@ app.kubernetes.io/component: {{ .component }}
 {{- if lt (int $s.pool) 1 }}{{ fail (printf "serving.pool is a positive integer, not %v" $s.pool) }}{{ end }}
 {{- if lt (int $s.maxTokens) 1 }}{{ fail (printf "serving.maxTokens is a positive integer, not %v" $s.maxTokens) }}{{ end }}
 {{- with $s.reasoningEffort }}{{ if not (has . (list "low" "medium" "high" "xhigh")) }}{{ fail (printf "serving.reasoningEffort is low, medium, high, xhigh or empty, not %s" .) }}{{ end }}{{ end }}
+{{- if not (has (toString .Values.model.variant) (list "stock" "derisked")) }}{{ fail (printf "model.variant is stock or derisked, not %v" .Values.model.variant) }}{{ end }}
 {{- if not (has (toString .Values.engine.kvSplit) (list "0" "1")) }}{{ fail "engine.kvSplit is 0 or 1" }}{{ end }}
 {{- end -}}
 
@@ -174,7 +186,8 @@ Returns YAML of a map; callers render it sorted with dsv41.envList.
 {{- /* serve.sh's own settings */}}
 - {name: TENSORFOLD_NODE_RANK, value: {{ .rank | quote }}}
 - {name: TENSORFOLD_API_PORT, value: {{ $v.service.port | quote }}}
-- {name: TENSORFOLD_SERVED_MODEL_NAME, value: {{ $v.model.servedName | quote }}}
+- {name: TENSORFOLD_SERVED_MODEL_NAME, value: {{ include "dsv41.servedName" .root | quote }}}
+- {name: TENSORFOLD_VARIANT, value: {{ $v.model.variant | quote }}}
 - {name: TENSORFOLD_CONTEXT, value: {{ int $s.context | quote }}}
 - {name: TENSORFOLD_PARALLEL, value: {{ int $s.parallelRequests | quote }}}
 - {name: TENSORFOLD_MAX_TOKENS, value: {{ int $s.maxTokens | quote }}}
@@ -243,6 +256,8 @@ initContainers:
       - {name: TENSORFOLD_NODE_RANK, value: {{ .rank | quote }}}
       - {name: TENSORFOLD_ROOT, value: "/models"}
       - {name: TENSORFOLD_ENGRAM_SUB, value: {{ $engram | quote }}}
+      - {name: TENSORFOLD_CHECKPOINT_SUB, value: {{ include "dsv41.ckptSub" .root | quote }}}
+      - {name: TENSORFOLD_STATE_SUB, value: {{ include "dsv41.stateSub" .root | quote }}}
       - {name: TENSORFOLD_CONTEXT, value: {{ int $v.serving.context | quote }}}
       - {name: TENSORFOLD_MIN_FREE_GIB, value: {{ $v.prepare.minFreeGiB | quote }}}
       - {name: HOME, value: /tmp}
@@ -255,7 +270,7 @@ initContainers:
     volumeMounts:
       - {name: models, mountPath: /models}
       # upstream generate_assets.sh's docker -v mounts, at the same paths
-      - {name: models, mountPath: /model, subPath: checkpoint, readOnly: true}
+      - {name: models, mountPath: /model, subPath: {{ include "dsv41.ckptSub" .root }}, readOnly: true}
       - {name: models, mountPath: /assets, subPath: {{ include "dsv41.assetsSub" .root }}}
       - {name: models, mountPath: /ref, subPath: ref/tensorfold, readOnly: true}
       - {name: models, mountPath: /tools, subPath: ref/tools, readOnly: true}
@@ -279,12 +294,13 @@ containers:
       privileged: true
     volumeMounts:
       # upstream start.sh's docker -v mounts, at the same paths
-      - {name: models, mountPath: /model, subPath: checkpoint, readOnly: true}
+      - {name: models, mountPath: /model, subPath: {{ include "dsv41.ckptSub" .root }}, readOnly: true}
       - {name: models, mountPath: /engram, subPath: {{ $engram }}, readOnly: true}
       - {name: models, mountPath: /assets, subPath: {{ include "dsv41.assetsSub" .root }}, readOnly: true}
-      - {name: models, mountPath: /prepared, subPath: data/prepared}
-      - {name: models, mountPath: /sessions, subPath: data/sessions}
-      - {name: models, mountPath: /cache, subPath: data/cache}
+      # weights-specific engine state: one set per model.variant
+      - {name: models, mountPath: /prepared, subPath: {{ include "dsv41.stateSub" .root }}/prepared}
+      - {name: models, mountPath: /sessions, subPath: {{ include "dsv41.stateSub" .root }}/sessions}
+      - {name: models, mountPath: /cache, subPath: {{ include "dsv41.stateSub" .root }}/cache}
       - {name: rank-secret, mountPath: /run/secrets/tensorfold, readOnly: true}
       - {name: serve, mountPath: /etc/tensorfold}
       - {name: rdma, mountPath: /dev/infiniband}
@@ -321,7 +337,7 @@ containers:
       {{- toYaml . | nindent 6 }}
     {{- end }}
     volumeMounts:
-      - {name: models, mountPath: /model, subPath: checkpoint, readOnly: true}
+      - {name: models, mountPath: /model, subPath: {{ include "dsv41.ckptSub" .root }}, readOnly: true}
       - {name: vision, mountPath: /vision, readOnly: true}
 {{- end }}
 volumes:

@@ -13,7 +13,8 @@
 #   --fabric-if NAME               REQUIRED (chart topology.fabric.interface)
 #   --rdma-dev NAME[,NAME]         REQUIRED (chart topology.fabric.rdmaDevice; every device is checked)
 #   --root PATH                    REQUIRED: the root scripts/prepare-model.sh filled (chart weights.hostPath.*)
-#   --model NAME                   served model name (default DeepSeek-V4.1-Flash-1214)
+#   --variant stock|derisked       chart model.variant (default stock): the checkpoint folder checked
+#   --model NAME                   served model name (default: the variant's)
 #   --image-ref TEXT               substring identifying the image in `crictl images` (optional)
 #   --rank-label-key KEY           default node.tensorfold/rank
 #   -n NAMESPACE                   default tensorfold
@@ -30,7 +31,8 @@ WORKER_FABRIC_IP="${WORKER_FABRIC_IP:-}"
 FABRIC_IF="${FABRIC_IF:-}"
 RDMA_DEV="${RDMA_DEV:-}"
 MODEL_ROOT="${MODEL_ROOT:-}"
-SERVED_MODEL="${SERVED_MODEL:-DeepSeek-V4.1-Flash-1214}"
+VARIANT="${VARIANT:-stock}"
+SERVED_MODEL="${SERVED_MODEL:-}"
 IMAGE_REF="${IMAGE_REF:-dsv41-flash-1214-tensorfold}"
 RANK_KEY="${RANK_KEY:-node.tensorfold/rank}"
 NAMESPACE="${NAMESPACE:-tensorfold}"
@@ -51,6 +53,7 @@ while [[ $# -gt 0 ]]; do
     --rdma-dev) RDMA_DEV="${2:?}"; shift 2 ;;
     --root) MODEL_ROOT="${2:?}"; shift 2 ;;
     --model) SERVED_MODEL="${2:?}"; shift 2 ;;
+    --variant) VARIANT="${2:?}"; shift 2 ;;
     --image-ref) IMAGE_REF="${2:?}"; shift 2 ;;
     --rank-label-key) RANK_KEY="${2:?}"; shift 2 ;;
     -n) NAMESPACE="${2:?}"; shift 2 ;;
@@ -68,6 +71,11 @@ done
   usage >&2
   exit 2
 }
+case "${VARIANT}" in
+  stock) CKPT=checkpoint; SERVED_MODEL="${SERVED_MODEL:-DeepSeek-V4.1-Flash-1214}" ;;
+  derisked) CKPT=checkpoint-derisked; SERVED_MODEL="${SERVED_MODEL:-DeepSeek-V4.1-Flash-1214-DERISKED}" ;;
+  *) echo "error: --variant is stock or derisked" >&2; exit 2 ;;
+esac
 LEADER_HOST="${LEADER_SSH##*@}"
 API_URL="${API_URL:-http://${LEADER_HOST}:8888}"
 
@@ -96,14 +104,14 @@ run_checks() {
     local want_rank=0; [[ "${name}" == worker ]] && want_rank=1
     out="$(on_node "${ssh_t}" "
       R=${MODEL_ROOT}
-      [ -f \$R/checkpoint/model.safetensors.index.json ] && echo \"checkpoint \$(du -sbL \$R/checkpoint | cut -f1)\" || echo 'checkpoint missing'
+      [ -f \$R/${CKPT}/model.safetensors.index.json ] && echo \"checkpoint \$(du -sbL \$R/${CKPT} | cut -f1)\" || echo 'checkpoint missing'
       for f in model-00047-of-00048.safetensors model-00048-of-00048.safetensors; do [ -f \$R/engram-src/\$f ] && echo \"engram \$(stat -c %s \$R/engram-src/\$f)\" || echo 'engram missing'; done
       [ -f \$R/ref/tensorfold/src/tensorfold/families/deepseek_v41/cuda/rope.py ] && [ -f \$R/ref/tools/triton_fill.py ] && echo 'ref ok' || echo 'ref missing'
       [ -s \$R/data/engram-r${want_rank}/engram-l1-r${want_rank}of2.bin ] && [ -s \$R/data/engram-r${want_rank}/engram-l14-r${want_rank}of2.bin ] && echo 'packed ok' || echo 'packed missing'
       ls -d \$R/data/assets-ctx* 2>/dev/null | while read -r d; do [ -s \$d/aot/aot.json ] && echo \"assets \${d##*/}\"; done")" ||
       { bad "${name}: unreachable over SSH"; continue; }
-    if grep -q '^checkpoint missing' <<<"${out}"; then bad "${name}: no checkpoint in ${MODEL_ROOT}/checkpoint (run scripts/prepare-model.sh)"
-    else ok "${name}: checkpoint $(awk '/^checkpoint/ {printf "%.1f GiB", $2 / 1073741824}' <<<"${out}")"; fi
+    if grep -q '^checkpoint missing' <<<"${out}"; then bad "${name}: no checkpoint in ${MODEL_ROOT}/${CKPT} (run scripts/prepare-model.sh --variant ${VARIANT})"
+    else ok "${name}: ${CKPT} $(awk '/^checkpoint/ {printf "%.1f GiB", $2 / 1073741824}' <<<"${out}")"; fi
     sizes="$(awk '/^engram/ {print $2}' <<<"${out}" | tr '\n' ' ')"
     if [[ "${sizes}" == "101535150936 101537926640 " ]]; then ok "${name}: Engram's two shards, full size"
     elif grep -q '^packed ok' <<<"${out}"; then ok "${name}: Engram shards gone but the packed tables are there"

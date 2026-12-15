@@ -11,6 +11,11 @@ on a k3s cluster instead of `./start.sh` and Docker:
   the base model, 1,048,576 tokens a stream, a 2,097,152-token shared FP8 KV
   pool, tool calls, thinking on or off, DSpark drafts, OpenAI `prediction`
   copy-drafting, and **vision (up to 50 images) and video (`video_url`)**.
+- **Uncensored choice:** `model.variant: derisked` serves
+  [`Mia-AiLab/DeepSeek-V4.1-Flash-1214-DERISKED-EXL3-v3-2.9bpw`](https://huggingface.co/Mia-AiLab/DeepSeek-V4.1-Flash-1214-DERISKED-EXL3-v3-2.9bpw),
+  the same quantization of Blackfrost Research's DERISKED weights (refusals
+  removed by domain weight modification), as `DeepSeek-V4.1-Flash-1214-DERISKED`.
+  Fetch it with `scripts/prepare-model.sh --variant derisked` (or `both`).
 - **Engine:** upstream [ashhart/TensorFold](https://github.com/ashhart/TensorFold)
   (`83b5b7f1`, `dsv41-serve`, TP=2) with **upstream's 74 GB10/TP2 patches**
   (`zig/patches-upstream`) baked into the image this repository builds, and the
@@ -76,6 +81,7 @@ topology:
 weights:
   hostPath: {leader: /data/models/DeepSeek-V4.1-Flash-1214, worker: /data/models/DeepSeek-V4.1-Flash-1214}
 auth: {apiKey: change-me}
+# model: {variant: derisked}   # the uncensored checkpoint (prepare-model.sh --variant derisked)
 EOF
 scripts/apply.sh -f my-values.yaml
 
