@@ -1,0 +1,292 @@
+# DeepSeek-V4.1-Flash-1214 on two DGX Sparks with upstream TensorFold
+# (ashhart/TensorFold) and Mia's AI Lab GB10/TP2 patches. Names mirror the
+# upstream recipe's settings (scripts/config.sh at the commit in SYNC.md); ENVS.md
+# maps every one. Ansible inventory vars: gpu_fabric_interface <->
+# topology.fabric.interface, gpu_fabric_rdma_device <-> topology.fabric.rdmaDevice.
+
+nameOverride: ""
+fullnameOverride: ""
+
+image:
+  # Built from zig/ by scripts/build-image.sh (or the image workflow): upstream
+  # publishes none. The tag is scripts/image-tag.sh's (CI checks it matches).
+  repository: ghcr.io/hcflabs/dsv41-flash-1214-tensorfold
+  tag: "dsv41-mul1-tp2-c2340e605303"
+  digest: ""            # optional immutable pin, e.g. "sha256:..."
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+model:
+  servedName: DeepSeek-V4.1-Flash-1214   # SERVED_NAME
+
+weights:
+  # REQUIRED. The root scripts/prepare-model.sh fills on each node:
+  #   checkpoint/   the EXL3 mul1 checkpoint (MODEL_DIR, ~198 GiB)
+  #   engram-src/   Engram shards 47 and 48 of the base model (~189 GiB)
+  #   ref/          the build-only Triton/RoPE reference trees (git, pinned)
+  # The prepare init container adds data/ (the rank's packed Engram tables ~94 GiB,
+  # the runtime assets); the engine writes data/prepared, data/sessions and
+  # data/cache. Plan ~600 GB on each node.
+  hostPath:
+    leader: ""
+    worker: ""
+
+prepare:
+  # Init container (upstream scripts/prepare.sh steps 3-5 and generate_assets.sh):
+  # checks the checkpoint, packs this rank's Engram tables, and writes the runtime
+  # assets (Engram token map, rope.bin, sigs.json, the sm_121 Triton AOT cubins for
+  # both ranks under this release's engine settings). It needs the GPU for the AOT
+  # compile, and no network. Every step skips work already done.
+  enabled: true
+  minFreeGiB: 110       # disk floor before packing the Engram tables (~94 GiB)
+  resources: {}
+
+topology:
+  rankLabels:
+    key: node.tensorfold/rank
+    leader: leader
+    worker: worker
+  gpuToleration:
+    key: nvidia.com/gpu
+    operator: Exists
+    effect: NoSchedule
+  fabric:
+    # REQUIRED - hardware/network specific, no defaults.
+    masterAddr: ""     # leader's address on the point-to-point link (TF_TP_MASTER)
+    workerAddr: ""     # worker's address on the link (the pair watch's heartbeat)
+    interface: ""      # NCCL_SOCKET_IFNAME: the link's netdev (ip -br link)
+    rdmaDevice: ""     # TF_TP_ROCE_HCA and NCCL_IB_HCA: the RoCE devices of the link. Both PCIe
+                       # twins of the port, comma-separated, when both carry an address (upstream's
+                       # dual-rail default). A wrong value falls back to TCP silently.
+    gidIndex: ""       # REQUIRED: the RoCE v2 IPv4 GID of those devices (NCCL_IB_GID_INDEX);
+                       # upstream finds it (GID 3 on its Sparks), here it is given
+    port: 29571        # MASTER_PORT: the ranks' TCP bootstrap (TF_TP_PORT)
+  pairWatch:
+    # Upstream's FOREGROUND supervision (either rank ending ends both), across two
+    # pods: each rank serves a small heartbeat on its link address, and a rank ends
+    # its engine when the peer it paired with is gone for `seconds` or restarted, so
+    # Kubernetes restarts the pair together. 0 turns it off.
+    port: 29572
+    seconds: 60
+
+rankSecret:
+  # TF_RANK_SECRET_FILE: the owner-only key both ranks prove on every bootstrap
+  # connection (upstream writes $STATE_DIR/rank-secret and copies it to the
+  # worker). Empty: the chart creates one (random, kept across upgrades).
+  existingSecret: ""
+  existingSecretKey: rank-secret
+
+serving:
+  context: 1048576       # CONTEXT: positions one request may use (the model's window at most)
+  pool: 2097152          # POOL_TOKENS: the shared FP8 MLA KV pool (3.50 GiB a rank at 2,097,152)
+  parallelRequests: 4    # PARALLEL: streams sharing the pool (1-16)
+  maxTokens: 32768       # MAX_TOKENS: a reply's budget when a request sets none
+  thinking: true         # THINKING (false: --no-thinking)
+  reasoningEffort: high  # REASONING_EFFORT: low | medium | high | xhigh | "" (template default)
+  drafts: true           # DRAFTS: DSpark speculative decoding (TF_DSV41_DRAFTS & co.; false: --no-drafts)
+  extraArgs: ""          # extra `./start.sh` args: appended to rank 0's tensorfold-dsv41 serve
+  # Extra env on both ranks, as a list (after engine.env; prefer engine.env for TF_* keys).
+  extraEnv: []
+
+vision:
+  # VISION=1: the GPU vision/video sidecar (dsv41-vision, upstream tools/vision) in
+  # the leader pod on 127.0.0.1:<port>, up to maxImages images/frames a request.
+  # It shares the node's GPU with rank 0 (NVIDIA_VISIBLE_DEVICES=all, no GPU request).
+  enabled: true
+  port: 18950            # VISION_PORT (TF_DSV41_VISION_ADDR=127.0.0.1:<port>)
+  maxImages: 50          # VISION_MAX_IMAGES
+  maxRows: 40000         # VISION_MAX_ROWS: visual tokens a request
+  waitSeconds: 300       # rank 0 waits this long for the sidecar's port (upstream 60)
+  resources:
+    limits:
+      memory: 6Gi        # upstream's docker run --memory=6g
+
+engine:
+  commBackend: roce      # COMM_BACKEND (TF_COMM_BACKEND): small exchanges over RoCE
+  graphs: true           # GRAPHS (TF_DSV41_GRAPHS)
+  kvSplit: 0             # KV_SPLIT: 0 replicates the compressed MLA KV (no KV exchanges a round)
+  expertTopp: "0.85"     # EXPERT_TOPP: MoE top-p expert pruning ("" off: ADAPT_BYPASS becomes 4)
+  floorGiB: "3.5"        # FLOOR_GIB (TF_DSV41_FLOOR_GIB): the engine's admission floor
+  floorHardGiB: "2.0"    # FLOOR_HARD_GIB
+  serveDipGiB: "2.0"     # SERVE_DIP_GIB ("" leaves it unset)
+  planTimeoutS: 1800     # PLAN_TIMEOUT (TF_TP_PLAN_TIMEOUT): how long a rank waits for its peer
+  stallExitS: 300        # STALL_EXIT_S (TF_DSV41_STALL_EXIT_S)
+  sessions:
+    enabled: true        # SESSIONS: kept conversation state, in RAM and on disk (data/sessions)
+    ramMiB: 256          # SESSION_RAM_MIB
+    diskGiB: 64          # SESSION_DISK_GIB
+  # Every other variable of upstream's dsv41_engine_env, with upstream's defaults,
+  # on both ranks and in the AOT enumeration (the init container), sorted by name.
+  # Override a key here; null drops it. The keys the values above set can be
+  # overridden here too (this map wins). See ENVS.md and zig/patches-upstream.
+  env:
+    TF_DSV41_ADAPT_BYPASS: null        # derived: 0 with engine.expertTopp, else 4 (set it to pin)
+    TF_DSV41_ATTN_SPLIT_P2: "1"
+    TF_DSV41_BIAS_VL: "1"
+    TF_DSV41_BRANCHES: "1"
+    TF_DSV41_BRANCHES_PRIO: side
+    TF_DSV41_BUCKET_VERIFY: "1"
+    TF_DSV41_CALIB: zig
+    TF_DSV41_COEF_LATE: "0"
+    TF_DSV41_COPY_DRAFTER: "1"         # COPY_DRAFTER: priced suffix copy-drafting
+    TF_DSV41_COPY_FIRST: "1"           # COPY_FIRST: skip the DSpark pass on a priced copy hit (0071)
+    TF_DSV41_DENSE_GB10: "1"
+    TF_DSV41_DEPTH_FAIR: "0.0"
+    TF_DSV41_DEPTH_HOST_MS: "0.5"
+    TF_DSV41_DEPTH_JOINT: "2"
+    TF_DSV41_DRAFT_BATCH_PROJ: "1"
+    TF_DSV41_DRAFT_CAPTURE: "1"
+    TF_DSV41_DRAFT_CHAIN: "1"
+    TF_DSV41_DRAFT_CHAIN_CUDA: "1"
+    TF_DSV41_DRAFT_OVERLAP: "1"
+    TF_DSV41_DRAFT_TEMP_ADAPT: "0"
+    TF_DSV41_DS_COMPACT: "1"
+    TF_DSV41_DS_DRAFT_NUC: "1"
+    TF_DSV41_DS_L2PF_MASK: "15"
+    TF_DSV41_DS_NUC_GAMMA: "0.5"
+    TF_DSV41_DSPARK_NARROW: "3"
+    TF_DSV41_DSPARK_W2: "0"
+    TF_DSV41_DSPARK_WIDTH: "5"
+    TF_DSV41_EMC: "0"
+    TF_DSV41_ENGRAM_CACHE: "524288"
+    TF_DSV41_ENGRAM_GATE: "1"
+    TF_DSV41_ENGRAM_KEEPALIVE_MS: "25"
+    TF_DSV41_ENGRAM_REAP_BATCH: "1"
+    TF_DSV41_ENGRAM_WARM: "1"
+    TF_DSV41_ENGRAM_WKV_SHARD: "1"
+    TF_DSV41_FLOAT_LINEAR: "1"
+    TF_DSV41_FORMS_INPLACE: "1"
+    TF_DSV41_GM_V2: "1"
+    TF_DSV41_GM_V3: "1"
+    TF_DSV41_GRAMMAR: "1"
+    TF_DSV41_GREEDY_GPU: "1"
+    TF_DSV41_HYBRID_SPARK: "0"
+    TF_DSV41_IMAGES: native
+    TF_DSV41_INDEX_BOUND: "1"
+    TF_DSV41_INDEX_BUDGET_MIB: "64"
+    TF_DSV41_KV_NORM_STORE: "1"
+    TF_DSV41_KV_SKIP_CLEAN_SYNC: "1"
+    TF_DSV41_KV_SPLIT_COMPACT: "1"
+    TF_DSV41_KV_SPLIT_DEDUP: "1"
+    TF_DSV41_KV_SPLIT_EARLY: "1"
+    TF_DSV41_KV_SPLIT_HISTORY: "1"
+    TF_DSV41_L2PF: "1"
+    TF_DSV41_L2PF_ENGRAM_LATE: "1"
+    TF_DSV41_L2PF_F2: "1"
+    TF_DSV41_L2PF_F_MB: "11"
+    TF_DSV41_L2PF_HEAD_MB: "16"
+    TF_DSV41_L2PF_MB: "12"
+    TF_DSV41_L2PF_O_MB: "16"
+    TF_DSV41_L2PF_PACE_GBPS: "150"
+    TF_DSV41_L2PF_X_MB: "16"
+    TF_DSV41_LIN2: "1"
+    TF_DSV41_LIN2_CLUSTER: "0"
+    TF_DSV41_LOOKUP: "1"
+    TF_DSV41_LOOKUP_MIN: "4"
+    TF_DSV41_MARGIN_CAL: "1"
+    TF_DSV41_MARKOV_FP8: "1"           # MARKOV_FP8: FP8 E4M3+UE8M0 Markov W2 (0070)
+    TF_DSV41_MARKOV_FULL: "2"
+    TF_DSV41_MHC_DEFER: "1"
+    TF_DSV41_MHC_PFDEC: "0"
+    TF_DSV41_MHC_PROJ_DEFER: "14"
+    TF_DSV41_MHC_PROJ_MIN_ROWS: "6"
+    TF_DSV41_MHC_SITE_ROWS: "512"
+    TF_DSV41_NUCLEUS: "64"
+    TF_DSV41_OWN_PREFILL: "1"
+    TF_DSV41_PF_DENSE: fused
+    TF_DSV41_PF_DENSE_FP8: "1"         # PF_DENSE_FP8: sm_121 FP8 tensor-core EXL3 mul1 prefill
+    TF_DSV41_PF_OVERLAP: "0"
+    TF_DSV41_PF_OVERLAP_SITE: "0"
+    TF_DSV41_PREDICTION: "1"           # PREDICTION: OpenAI `prediction` copy-drafting (0072)
+    TF_DSV41_PREDICTION_MAX: "65536"   # PREDICTION_MAX
+    TF_DSV41_PREFETCH_AHEAD: "1"
+    TF_DSV41_PREFILL: replay
+    TF_DSV41_R1: "1"
+    TF_DSV41_ROUND_GRAPH: "1"
+    TF_DSV41_ROUTER_GROUP_ROT: "1"
+    TF_DSV41_ROWS_CAP: "64"
+    TF_DSV41_SAMP_BATCH: "1"
+    TF_DSV41_SAMPLED_CAL: "1"
+    TF_DSV41_SAMPLING: "1"
+    TF_DSV41_SCHEMA_PROMPT: "1"
+    TF_DSV41_SESSION_DISK_MIN: "1024"
+    TF_DSV41_SHORT_IDX_SKIP: "1"
+    TF_DSV41_SPEC_NUCLEUS: "1"
+    TF_DSV41_STREAM_RB: "2"
+    TF_DSV41_X3LD_EPI: "1"
+    TENSORFOLD_TOOL_GRAMMAR: "0"
+    TF_DRAIN_S: "20"
+    TF_SSE_KEEPALIVE_S: "15"
+    TF_TP_MAILBOX_MAX_KB: "1024"
+    TF_TP_PLAN_LINK: rdma
+    TF_TP_PLAN_PIN: auto
+    TF_TP_ROCE_FAST: "1"
+    TF_TP_ROCE_POLLERS: "1"
+    TF_TP_ROCE_STAGGER_NS: "150"
+    NCCL_CUMEM_ENABLE: "0"
+    NCCL_CUMEM_HOST_ENABLE: "0"
+
+nccl:
+  debug: ""              # NCCL_DEBUG (e.g. INFO: confirm NET/IB, not NET/Socket)
+  debugSubsys: ""        # NCCL_DEBUG_SUBSYS
+
+memory:
+  # Upstream's guards: a Spark that runs out of unified memory freezes.
+  minAvailGiB: 110       # MIN_AVAIL_GIB: refuse to start below it (0: off)
+  minAvailWaitS: 120     # MIN_AVAIL_WAIT_S
+  guardGiB: "2.5"        # MEMGUARD_GIB: kill the engine below it (0: off)
+  guardHoldS: "4"        # MEMGUARD_HOLD_S
+  guardHardGiB: "1"      # MEMGUARD_HARD_GIB
+
+auth:
+  # /v1 needs a bearer token when one is set (/health stays open). Keys are
+  # space-separated in the secret key; the engine gets them as --api-key-file.
+  existingSecret: ""
+  existingSecretKey: token
+  apiKey: ""
+  apiKeys: []
+
+service:
+  type: ClusterIP
+  port: 8888             # PORT: the API port on the leader (hostNetwork)
+
+ingress:
+  className: ""
+  annotations: {}
+  hosts: []
+  tls: []
+
+# k3s registers the `nvidia` containerd runtime when the NVIDIA container toolkit
+# is installed; GPU pods need it.
+runtimeClassName: nvidia
+
+shm:
+  sizeLimit: 32Gi
+
+# No memory limit: unified memory, and a limit gets the engine killed while its
+# weights load. The 100Gi request keeps other pods off the node.
+resources:
+  requests:
+    cpu: "2"
+    memory: 100Gi
+  limits:
+    nvidia.com/gpu: 1
+
+probes:
+  # Rank 0 only. Loading ~99 GiB of weights takes a few minutes; the first start
+  # also fills data/prepared. The prepare init container runs before these count.
+  startup:
+    initialDelaySeconds: 60
+    periodSeconds: 15
+    timeoutSeconds: 10
+    failureThreshold: 240
+  liveness:
+    periodSeconds: 30
+    timeoutSeconds: 15
+    failureThreshold: 10
+  readiness:
+    periodSeconds: 15
+    timeoutSeconds: 10
+    failureThreshold: 3
+
+podAnnotations: {}

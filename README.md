@@ -1,138 +1,113 @@
-<h1 align="center">DeepSeek-V4.1-Flash-1214 EXL3 on 2x DGX Sparks</h1>
+# DeepSeek-V4.1-Flash-1214 on two DGX Sparks with TensorFold - Kubernetes/k3s
 
-<p align="center">
-  <img src=".github/hero.webp" alt="DeepSeek-V4.1-Flash-1214 EXL3 on 2x DGX Sparks" width="100%" />
-</p>
+[![ci](https://github.com/hcflabs/K8s-DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks/actions/workflows/ci.yml/badge.svg)](https://github.com/hcflabs/K8s-DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks/actions/workflows/ci.yml)
 
-<p align="center">
-  <sub>by <a href="https://x.com/MiaAI_lab">Mia's AI Lab</a></sub>
-  <br><br>
-  <a href="https://github.com/sponsors/MiaAI-Lab" target="_blank" rel="noopener noreferrer" style="display:inline-block;margin:0 8px;vertical-align:middle;"><img src="https://img.shields.io/badge/Sponsor%20me%20on%20GitHub-181717?style=for-the-badge&logo=githubsponsors&logoColor=white" alt="Sponsor me on GitHub" height="28" style="height:28px;width:auto;vertical-align:middle;border:0;" /></a>
-  <a href="https://x.com/MiaAI_lab" target="_blank" rel="noopener noreferrer" style="display:inline-block;margin:0 8px;vertical-align:middle;"><img src="https://img.shields.io/badge/Follow%20me%20on%20X-000000?style=for-the-badge&logo=x&logoColor=white" alt="Follow Mia on X" height="28" style="height:28px;width:auto;vertical-align:middle;border:0;" /></a>
-</p>
+A Helm chart, host scripts and an Ansible layer that run Mia's AI Lab recipe
+[MiaAI-Lab/DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks](https://github.com/MiaAI-Lab/DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks)
+on a k3s cluster instead of `./start.sh` and Docker:
 
-Serve **DeepSeek-V4.1-Flash** (`EXL3 1.7.1`, `mul1` codebook, `2.92 bpw`) on two NVIDIA DGX Sparks (GB10 `sm_121`, 128 GB unified memory each, linked via dual-rail 200 GbE ConnectX-7 RoCEv2) through an OpenAI-compatible API, using upstream [TensorFold](https://github.com/ashhart/TensorFold) (`dsv41-serve`) with GB10/TP2 optimization patches (`zig/patches-upstream/0001`–`0074`).
+- **Model:** [`Mia-AiLab/DeepSeek-V4.1-Flash-1214-EXL3-v3-2.9bpw`](https://huggingface.co/Mia-AiLab/DeepSeek-V4.1-Flash-1214-EXL3-v3-2.9bpw)
+  (EXL3 1.7.1, `mul1` codebook, 2.92 bpw, ~198 GiB), with Engram's tables from
+  the base model, 1,048,576 tokens a stream, a 2,097,152-token shared FP8 KV
+  pool, tool calls, thinking on or off, DSpark drafts, OpenAI `prediction`
+  copy-drafting, and **vision (up to 50 images) and video (`video_url`)**.
+- **Engine:** upstream [ashhart/TensorFold](https://github.com/ashhart/TensorFold)
+  (`83b5b7f1`, `dsv41-serve`, TP=2) with **upstream's 74 GB10/TP2 patches**
+  (`zig/patches-upstream`) baked into the image this repository builds, and the
+  GPU vision/video sidecar (`dsv41-vision`) beside rank 0.
+- **API:** OpenAI-compatible (and Anthropic Messages), model id
+  `DeepSeek-V4.1-Flash-1214`, port 8888 on the leader.
 
-- **API:** OpenAI-compatible & Anthropic Messages at `http://<head>:8888/v1` (thinking on/off, tool calling, OpenAI `prediction` copy-drafting, 1214 `tokenize_prompt` control-token boundaries, **vision up to 50 images + video (`video_url`)**, DSpark speculative decoding).
-- **Engine:** Upstream [ashhart/TensorFold](https://github.com/ashhart/TensorFold) (`83b5b7f1`, Zig 0.17.0, `sm_121`) + 74 CUDA/Zig patches (`zig/patches-upstream/0001`–`0074`), TP=2 (one rank per Spark) + GPU vision/video sidecar (`dsv41-vision` on rank 0).
-- **Total KV Cache:** **2,097,152 tokens (2.0M) shared FP8 MLA KV pool** (`fp8_bf16`, `1,790 B/token`, `3.50 GiB/rank`, replicated `KV_SPLIT=0`) with **1,048,576 tokens (1M) native max context per stream** across up to **4 concurrent streams** (`PARALLEL=4`), leaving `~5.4 GiB` free RAM per Spark after load (including GPU vision sidecar).
-- **Versions:** `main` / tag `v1214` serves **DeepSeek-V4.1-Flash-1214** (`mul1` EXL3); for the older **1017** checkpoint (`mcg` EXL3), use `git checkout v1017` (or branch `1017`).
-- **One command:** `./start.sh` prepares and starts both ranks; `./stop.sh` stops both cleanly.
+Upstream reports ~64.5 tok/s for one stream, ~118 tok/s total for four, and
+~3,000 tok/s prefill on the same hardware (`docs/upstream/README.md`).
 
----
+## Layout
 
-## Performance
-
-Measured on 2× NVIDIA DGX Spark (`spark5` + `spark6`, dual-rail 200 GbE RoCEv2, `EXPERT_TOPP=0.85`, DSpark drafts on, strictly 100% unbiased sampling):
-
-### Decode — SparkDash Prose (`temp 0.7`, thinking on, `top_k 20`)
-
-| Concurrency | Aggregate (tok/s) | Per-Stream (tok/s) | TTFT |
-| --- | ---: | ---: | ---: |
-| **×1** | **64.5** | **64.5** | `270 ms` |
-| **×2** | **91.8** | **47.6** | `423 ms` |
-| **×3** | **102.7** | **37.5** | `562 ms` |
-| **×4** | **117.9** | **31.4** | `684 ms` |
-
-### Prefill — SparkDash (2K → 256K)
-
-| Context | Prompt Tokens | Prefill (tok/s) | TTFT |
-| --- | ---: | ---: | ---: |
-| **2K** | `2,068` | **3,010.2** | `911 ms` |
-| **4K** | `4,114` | **2,734.2** | `1.73 s` |
-| **8K** | `8,208` | **2,920.1** | `3.03 s` |
-| **16K** | `16,402` | **3,021.9** | `5.65 s` |
-| **32K** | `32,788` | **3,016.1** | `11.09 s` |
-| **64K** | `65,554` | **2,915.1** | `22.71 s` |
-| **128K** | `131,090` | **2,712.9** | `48.55 s` |
-| **256K** | `262,160` | **2,375.6** | `110.58 s` |
-
-### Decode — Non-Greedy Prose (`T=1.0`, thinking on) & Additional Workloads
-
-| Benchmark | Result | Notes |
-| --- | ---: | --- |
-| **Prose `T=1.0` (`top_p=1.0 / 0.95`, C=1..4)** | **60.4 / 82.9 / 98.9 / 112.6 tok/s** | up to **65.5 tok/s** C=1, **115.1 tok/s** C=4 |
-| **Code `T=1.0 / T=0.7` (`top_p=0.95`, C=1)** | **86–93 tok/s** | up to **99.0 tok/s** peak |
-| **OpenAI `prediction` Copy-Drafting (`T=0`, C=1)** | **196.4 tok/s** | **2.07×** speedup vs `95.0 tok/s` off (0 diffs; `COPY_DRAFTER=1`, `COPY_FIRST=1`, `PREDICTION=1`) |
-| **`tools/bench.py` Decode C=1 / Multi C=4 (`T=0`)** | **55.9 / 119.3 tok/s** | **124.7 tok/s** peak C=4 |
-| **Structured `T=0` (C=1)** | **131.6 tok/s** | exact greedy SHA parity |
-| **Needle-in-a-Haystack (8K / 32K / 128K)** | **3/3 PASS** | `2,621–2,745 tok/s` prefill |
-
----
+```
+chart/                  the Helm chart (leader + worker Deployments, Service, Ingress)
+chart/files/serve.sh    each rank's entrypoint (upstream start.sh's launch, memory guards, pair watch)
+chart/files/prepare.sh  the init container (upstream prepare.sh's Engram pack, generate_assets.sh)
+chart/files/vision/     the vision sidecar's code (upstream tools/vision)
+zig/                    the image build context, from upstream, unchanged
+scripts/prepare-model.sh   checkpoint, Engram shards and reference trees on both nodes, over SSH
+scripts/build-image.sh  build the image on a Spark; push and/or import into k3s
+scripts/image-tag.sh, image.env   the image's pins and tag (upstream image_hash)
+scripts/verify-dsv41.sh read-only readiness report (weights, image, fabric, labels, pods, API)
+scripts/smoke-dsv41.sh  /health, /v1/models, one chat reply
+scripts/apply.sh        NVIDIA device plugin, then the chart
+ansible/                bare Sparks -> k3s agents (fabric, runtime check, join)
+tools/                  upstream's client checks (validate.py, bench.py, ...)
+docs/upstream/          upstream's README and CHANGELOG, for reference
+SYNC.md, ENVS.md        what was ported and how; every setting's chart value
+```
 
 ## Requirements
 
-- **Two DGX Sparks** (GB10, 128 GB unified memory each): ~99 GiB EXL3 weights + ~4.4 GiB FP8 KV pool per Spark (~6.2 GiB free RAM after load).
-- **Matched GPU clocks** on both Sparks (`nvidia-smi -lgc 0,2200`).
-- **Direct ConnectX-7 QSFP link** with IPv4 addresses on both PCIe twin interfaces (dual-rail RoCEv2, GID 3).
-- **Key-based SSH** from head (`spark5`) to worker (`spark6`), Docker with NVIDIA Container Toolkit on both, and local NVMe storage for weights + packed Engram shards on both Sparks.
+- Two DGX Sparks joined to k3s as agents, labelled `node.tensorfold/rank=leader`
+  and `=worker`, tainted `nvidia.com/gpu=present:NoSchedule`, the NVIDIA device
+  plugin advertising `nvidia.com/gpu`.
+- The direct ConnectX-7 link, addressed on both ends (both PCIe twins: upstream
+  runs dual-rail RoCEv2), RoCE ACTIVE. You give its addresses, netdev, RoCE
+  devices and GID index (upstream's Sparks use GID 3).
+- Matched GPU clocks on both Sparks (upstream: `nvidia-smi -lgc 0,2200`).
+- **Nothing else large on either GPU:** each rank holds ~99 GiB of weights plus
+  ~4.4 GiB of KV pool, and `serve.sh` waits for 110 GiB available before it
+  launches. Upstream leaves ~5.4 GiB free a Spark after load, vision included.
+- **Disk:** ~480 GiB on each node (checkpoint ~198 GiB, Engram shards ~189 GiB,
+  the rank's packed tables ~94 GiB, assets), plus the engine's prepared cache and
+  up to 64 GiB of sessions, plus ~30 GB for the image.
 
----
-
-## Quick Start
-
-```bash
-git clone https://github.com/MiaAI-Lab/DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks.git
-cd DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks
-cp scripts/local.sh.example scripts/local.sh
-# Edit scripts/local.sh: set WORKER, FABRIC_PEER, MODEL_DIR, WORKER_MODEL_DIR
-./scripts/prepare.sh   # builds Docker image (0001-0074), syncs weights, packs Engram, generates sm_121 AOT assets
-./start.sh             # launches rank 1 on worker, rank 0 on head, runs smoke test
-```
-
-Common operations:
+## Quick start
 
 ```bash
-./start.sh restart                                 # restart both ranks
-./stop.sh                                          # stop both ranks and free GPU memory
-docker logs -f dsv41-1017-exl3-tf                  # rank 0 logs
-ssh <worker> docker logs -f dsv41-1017-exl3-tf     # rank 1 logs
-python3 tools/bench.py --suite decode,multi --streams 4
+# 1. weights, Engram's shards and the reference trees on both nodes (resumable; hours the first time)
+scripts/prepare-model.sh --models-dir /data/models admin@spark-1 admin@spark-2
+
+# 2. the image (no published one upstream): on a Spark with nothing serving
+scripts/build-image.sh --import admin@spark-1 --import admin@spark-2 admin@spark-1
+#    or push it to ghcr: GHCR_TOKEN=... scripts/build-image.sh --push admin@spark-1
+#    or: gh workflow run image.yml
+
+# 3. the chart
+cat > my-values.yaml <<'EOF'
+topology:
+  fabric: {masterAddr: 192.168.100.1, workerAddr: 192.168.100.2, interface: enp1s0f1np1,
+           rdmaDevice: "rocep1s0f1,roceP2p1s0f1", gidIndex: 3}
+weights:
+  hostPath: {leader: /data/models/DeepSeek-V4.1-Flash-1214, worker: /data/models/DeepSeek-V4.1-Flash-1214}
+auth: {apiKey: change-me}
+EOF
+scripts/apply.sh -f my-values.yaml
+
+# 4. watch and check
+kubectl get pods -n tensorfold -w
+kubectl logs -n tensorfold deploy/dsv41-flash-1214-tensorfold-leader -c prepare -f
+scripts/verify-dsv41.sh --leader admin@spark-1 --worker admin@spark-2 --leader-fabric-ip 192.168.100.1 \
+  --worker-fabric-ip 192.168.100.2 --fabric-if enp1s0f1np1 --rdma-dev rocep1s0f1,roceP2p1s0f1 \
+  --root /data/models/DeepSeek-V4.1-Flash-1214
+API_KEY=change-me scripts/smoke-dsv41.sh
 ```
 
----
+The first start of each pod packs its rank's Engram tables and compiles the
+sm_121 Triton AOT cubins in the init container (on the GPU); later starts skip
+both and load ~99 GiB of weights. Changing `serving.context` writes a new
+`data/assets-ctx<N>/`; changing the pool, streams or drafts compiles the cubins
+the new settings need. Each rank waits for its peer up to
+`engine.planTimeoutS` (1800 s). When either rank fails or restarts, the pair
+watch ends the other one too and Kubernetes restarts both.
 
-## Main Settings
+The model thinks before it answers unless a request turns thinking off
+(`reasoning_effort` defaults to `high`), so give replies enough `max_tokens`.
 
-Settings load in order: environment → `scripts/local.sh` → `.env` → defaults in [`scripts/config.sh`](scripts/config.sh).
+## Upgrading
 
-| Setting | Default | Description |
-| --- | --- | --- |
-| `WORKER`, `FABRIC_PEER` | *(set in `local.sh`)* | Worker SSH target and ConnectX-7 IPv4 address |
-| `MODEL_DIR`, `WORKER_MODEL_DIR` | `~/models/hf/DeepSeek-V4.1-Flash-1214-EXL3-v3-2.9bpw` | Local EXL3 `mul1` checkpoint directory on each Spark |
-| `CONTEXT` | `1048576` | Max context window per stream (**native 1M**) |
-| `POOL_TOKENS` | `2097152` | **Total shared FP8 MLA KV pool (2.0M tokens**, `1,790 B/token`, `3.50 GiB/rank`, `KV_SPLIT=0`) |
-| `PARALLEL` | `4` | Concurrent streams sharing the 2.0M KV pool |
-| `VISION`, `VISION_MAX_IMAGES` | `1`, `50` | GPU vision/video sidecar (`dsv41-vision` on `127.0.0.1:18950`, up to 50 images/video frames, 40K visual tokens) |
-| `KV_SPLIT` | `0` | Replicated compressed MLA KV (`0` eliminates 8 KV exchanges/round) |
-| `DRAFTS` | `1` | DSpark speculative decoding (`DSPARK_WIDTH=5`, `DSPARK_NARROW=3`, `DS_COMPACT=1`, `MARKOV_FP8=1`) |
-| `COPY_DRAFTER`, `COPY_FIRST`, `PREDICTION` | `1`, `1`, `1` | Priced suffix copy-drafting, DSpark skip on copy hits, and OpenAI `prediction` support (`PREDICTION_MAX=65536`) |
-| `EXPERT_TOPP` | `0.85` | MoE top-p expert pruning |
-| `PF_DENSE_FP8` | `1` | Native `sm_121` FP8 Tensor Core (`QMMA.16832`) EXL3 `mul1` prefill |
-| `THINKING`, `REASONING_EFFORT` | `1`, `high` | Default reasoning mode |
-| `FLOOR_GIB`, `FLOOR_HARD_GIB`, `SERVE_DIP_GIB`, `MEMGUARD_GIB` | `3.5` / `2.0` / `2.0` / `2.5` | Memory admission floors, serve-dip reserve (`4.0 GiB` post-boot required), and `memguard` watchdog |
-| `HOST`, `PORT`, `SERVED_NAME` | `0.0.0.0`, `8888`, `DeepSeek-V4.1-Flash-1214` | API bind address and served model name |
+The chart is released from GitHub Actions (`RELEASING.md`) to
+`oci://ghcr.io/hcflabs/charts/dsv41-flash-1214-tensorfold`. Engine changes
+come from upstream (`SYNC.md`): sync `zig/`, build the new image, set
+`image.tag`, release.
 
----
+## Credits
 
-## Repository Layout
-
-```text
-start.sh, stop.sh            start and stop both TP2 ranks
-scripts/config.sh            all settings and defaults
-scripts/nodes.sh             SSH worker helpers, CX7 dual-rail RoCE detection
-scripts/prepare.sh           Docker build, weight sync, Engram packing, sm_121 AOT assets
-scripts/generate_assets.sh   engram-token-map.bin, rope.bin, and Triton AOT cubin builder
-scripts/memguard.sh          OOM memory watchdog on both Sparks
-zig/Dockerfile               reproducible Zig 0.17.0 + CUDA sm_121 build
-zig/patches-upstream/        patches 0001-0074 applied onto ashhart/TensorFold @ 83b5b7f1
-tools/vision/                DeepSeek-V4.1 ViT+Aligner + PyAV video frame extraction sidecar
-tools/                       bench.py, validate.py, smoke.py, exact.py, needle.py
-```
-
----
-
-## License & Credits
-
-- Recipe scripts and patches: Apache-2.0 ([`LICENSE`](LICENSE), [`NOTICE`](NOTICE)).
-- Built on **[DeepSeek-V4.1-Flash](https://huggingface.co/deepseek-ai)** (MIT), **[ExLlamaV3](https://github.com/turboderp-org/exllamav3)** by turboderp (MIT), and **[TensorFold](https://github.com/ashhart/TensorFold)** by Ash Hart and contributors (Apache-2.0). Full contributor list in [`CREDITS.md`](CREDITS.md).
+The recipe, its patches and the EXL3 quantization are Mia's AI Lab's; the
+engine is Ash Hart's and the TensorFold contributors'. See `CREDITS.md` and
+`NOTICE`. Licence: Apache-2.0.
