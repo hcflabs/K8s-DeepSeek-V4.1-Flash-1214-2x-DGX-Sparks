@@ -1,0 +1,98 @@
+# Upstream sync
+
+Derived from `MiaAI-Lab/DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks` (git remote
+`upstream`, read-only). This repository started as a copy of it; the Docker
+launcher was replaced by a Helm chart.
+
+- **Pinned upstream ref:** `main` at `209f390` (2026-12-15; 74 engine patches,
+  `zig/patches-upstream/0001`-`0074`, and 2 inputs patches in
+  `zig/patches-inputs/`, which upstream's Dockerfile no longer applies).
+- **Engine:** upstream [ashhart/TensorFold](https://github.com/ashhart/TensorFold)
+  at `TF_REF` `83b5b7f1`; Zig 0.17.0 on `nvcr.io/nvidia/pytorch:26.07-py3`. The
+  pins are in `scripts/image.env`, copied from upstream `scripts/config.sh`.
+- **Image:** upstream publishes none (`publish-image.sh` has no `GHCR_IMAGE`), so
+  this repo builds `ghcr.io/hcflabs/dsv41-flash-1214-tensorfold:dsv41-mul1-tp2-<hash>`
+  from `zig/` unchanged (`scripts/build-image.sh`, `.github/workflows/image.yml`).
+  The hash is upstream's `image_hash`, so the tag equals upstream's local tag
+  `tensorfold-dsv41:dsv41-mul1-tp2-<hash>` for the same pins.
+- **Weights and reference pins:** in `scripts/prepare-model.sh`: the checkpoint
+  `Mia-AiLab/DeepSeek-V4.1-Flash-1214-EXL3-v3-2.9bpw` at `d6b31baf` (upstream's
+  `MODEL_DIR` is a local folder; this pins its Hub revision); Engram
+  `deepseek-ai/DeepSeek-V4.1-Flash-1214` `1589ebaa`; the reference tree
+  `REF_TF_REV` `c4646171` + `REF_PATCHES_REV` `391d677b`, the generator scripts
+  `REF_RECIPE_REV` `c2ff5c72` (jayleaton/deepseek-v41-tensorfold-spark).
+
+## What is kept from upstream, unchanged
+
+| Path | Use |
+| --- | --- |
+| `zig/Dockerfile`, `zig/patches-upstream/` (and `zig/patches-inputs/`) | the image build context |
+| `chart/files/vision/` | upstream `tools/vision/`, the vision sidecar's code (a ConfigMap, mounted at `/vision`) |
+| `tools/` | client-side checks (`validate.py`, `smoke.py`, `bench.py`, `toolcheck.py`, `anthropiccheck.py`, ...): point them at the Service URL. `gpu_validate.sh`, `selftest.py` and the spill/KV-shard checks drive upstream's `start.sh` and do not apply here |
+| `docs/upstream/` | upstream's README (and its `hero.webp`) and CHANGELOG, for reference |
+| `CREDITS.md`, `NOTICE`, `LICENSE` | |
+
+## Port
+
+| Upstream | Here |
+| --- | --- |
+| `start.sh` rank 0 / rank 1 `docker run` | `chart/files/serve.sh`, one Deployment per rank (`hostNetwork`, privileged, `/dev/infiniband`), the same mount paths (`/model`, `/engram`, `/assets`, `/prepared`, `/sessions`, `/cache`) |
+| `dsv41_engine_env` (both ranks and `aot-needs`) | `engine.*` and `engine.env`, rendered once and given to both ranks and the init container; CI diffs the rendered env against `chart/ci/upstream-engine-env.txt` (upstream's, every default) |
+| the `dsv41-vision` container (`--gpus all --memory=6g`) | the leader pod's `vision` container, `127.0.0.1:18950` on the node (hostNetwork); rank 0 waits for its port |
+| `scripts/prepare.sh` step 3 (local `MODEL_DIR`, rsync to the worker) | `scripts/prepare-model.sh` downloads the checkpoint on **both** nodes |
+| `scripts/prepare.sh` step 4 (Engram download; pack both ranks on the head, rsync rank 1's) | `prepare-model.sh` downloads the shards on both nodes; the init container packs its own rank (`data/engram-r<rank>/`) |
+| `scripts/generate_assets.sh` (token map, `rope.bin`, `sigs.json`, both ranks' AOT needs and cubins; synced to the worker) | the reference trees by `prepare-model.sh` (`ref/`); the rest in `chart/files/prepare.sh`, the `prepare` init container, on each node (`data/assets-ctx<CONTEXT>/`, same files on both) |
+| `scripts/prepare.sh` step 2 (image) | `scripts/build-image.sh`, `image.yml` |
+| `scripts/nodes.sh` link detection | given: `topology.fabric.*` (Ansible owns the link) |
+| `MIN_AVAIL_GIB` check, `scripts/memguard.sh` | in `serve.sh`, inside the container |
+| `--ulimit stack=67108864 --ulimit memlock=-1` | `serve.sh` raises both (privileged) |
+| `FOREGROUND=1` supervision (either rank ending ends both) | `serve.sh`'s pair watch (`topology.pairWatch`): a heartbeat on each rank's link address; a rank ends when the peer it paired with restarts or is gone 60 s |
+| rank 1 started first | either order: each rank waits for its peer `TF_TP_PLAN_TIMEOUT` (`engine.planTimeoutS`, 1800) |
+| `$STATE_DIR/rank-secret`, copied to the worker | a Secret (`rankSecret.*`; generated once, kept across upgrades), mode 0400, `TF_RANK_SECRET_FILE=/run/secrets/tensorfold/rank-secret` |
+| `API_KEY=1` key file | `auth.*` secret, written to `--api-key-file` one key a line |
+
+Differences, on purpose:
+
+- **No NFS.** Each node has its own checkpoint, Engram shards and packed tables.
+- **No link detection.** NCCL and the RoCE wire use `topology.fabric.rdmaDevice`
+  (`TF_TP_ROCE_HCA`, `NCCL_IB_HCA`) and `gidIndex` as given, the same value on
+  both nodes. Upstream's `probe_rails` (drop a twin rail that cannot reach the
+  peer) has no counterpart; the Ansible playbook checks the link.
+- **No seccomp profile.** Upstream passes `scripts/seccomp-io-uring.json`
+  (Docker's default profile with io_uring allowed); the ranks here are
+  privileged, so they run unconfined and io_uring is allowed.
+- **The vision sidecar shares rank 0's GPU** (`NVIDIA_VISIBLE_DEVICES=all`, no
+  `nvidia.com/gpu` request of its own), as upstream's two containers share it.
+- **Not ported:** the prepared-state marker and "running config differs" check
+  (a values change rolls the pods), `stop.sh`'s log saving (Kubernetes keeps
+  container logs), the systemd unit, the `opt_*.sh` tuning loops, `port*.sh`.
+  `engine.env` and `serving.extraArgs` pass raw `TF_*` settings and serve flags
+  through, but the chart does not check them.
+
+## Syncing
+
+```bash
+git fetch upstream
+git diff 209f390 upstream/main --stat -- zig scripts/config.sh start.sh scripts/prepare.sh scripts/generate_assets.sh tools/vision
+```
+
+- `zig/**`: take it (`git checkout upstream/main -- zig`), then
+  `scripts/image-tag.sh` gives the new tag. Build and push the image, set
+  `image.tag`/`appVersion`.
+- `tools/vision/**`: copy into `chart/files/vision/`.
+- `scripts/config.sh` pins (`TF_REF`, Zig, base image, `ENGRAM_*`, `REF_*`):
+  copy into `scripts/image.env` / `scripts/prepare-model.sh`.
+- `dsv41_engine_env`: regenerate the fixture and fold new keys into
+  `engine.env` (or `engine.*`):
+  `bash -c 'source scripts/config.sh; dsv41_engine_env E; printf "%s\n" "${E[@]}"' > chart/ci/upstream-engine-env.txt`
+  (bash 4+, on an upstream checkout, with no `scripts/local.sh` or `.env`).
+- New settings or flags in `start.sh`: map them in `serve.sh`, `_helpers.tpl`,
+  `values.yaml` and `ENVS.md`.
+- Update the pinned ref above.
+
+## Git remote and `gh`
+
+```bash
+git remote add upstream https://github.com/MiaAI-Lab/DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks.git
+gh repo set-default hcflabs/K8s-DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks
+```

@@ -1,8 +1,7 @@
-scripts/local.sh
-.env
+.pi/
+ansible/collections/
+dist/
+*.retry
+openspec/
 __pycache__/
-logs/
-opt-loop/
-handoff_v*.md
-docs/
-runs/
+.env

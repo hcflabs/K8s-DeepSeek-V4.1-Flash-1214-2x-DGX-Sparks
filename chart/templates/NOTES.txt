@@ -1,0 +1,24 @@
+{{ .Chart.Name }} {{ .Release.Name }} installed in namespace {{ .Release.Namespace }}.
+
+First start per node: the prepare init container packs the rank's Engram tables
+(~94 GiB) and compiles the sm_121 Triton AOT cubins on the GPU (minutes to an
+hour), then each rank loads ~99 GiB of EXL3 mul1 weights.
+  kubectl -n {{ .Release.Namespace }} get pods -o wide
+  kubectl -n {{ .Release.Namespace }} logs deploy/{{ include "dsv41.fullname" . }}-leader -c prepare -f
+  kubectl -n {{ .Release.Namespace }} logs deploy/{{ include "dsv41.fullname" . }}-leader -c tensorfold -f
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "dsv41.fullname" . }} 8888:{{ .Values.service.port }}
+  curl -s localhost:8888/v1/models   # expect id {{ .Values.model.servedName }}
+{{- if not (include "dsv41.authSecretName" .) }}
+
+WARNING: /v1 is unauthenticated. Set auth.existingSecret or auth.apiKey to require a key.
+{{- end }}
+{{- if .Values.vision.enabled }}
+
+Vision: the leader pod's `vision` container serves 127.0.0.1:{{ .Values.vision.port }} (up to
+{{ .Values.vision.maxImages }} images or video frames a request).
+{{- end }}
+
+A Spark's GPU shares its memory with the host; a rank that takes it all
+freezes the node. `serve.sh` refuses to launch below `memory.minAvailGiB`
+({{ .Values.memory.minAvailGiB }}) and kills the engine when MemAvailable stays under
+`memory.guardGiB` ({{ .Values.memory.guardGiB }}). Do not set a memory limit on the engine.
