@@ -50,6 +50,12 @@ MIN_AVAIL_WAIT_S="${TENSORFOLD_MIN_AVAIL_WAIT_S:-120}"
 MEMGUARD_GIB="${TENSORFOLD_MEMGUARD_GIB:-2.0}"
 MEMGUARD_HOLD_S="${TENSORFOLD_MEMGUARD_HOLD_S:-4}"
 MEMGUARD_HARD_GIB="${TENSORFOLD_MEMGUARD_HARD_GIB:-1}"
+ATTIC_MODE="${TENSORFOLD_ATTIC_MODE:-auto}"          # SPARK_ATTIC: auto | 1 | 0
+ATTIC_MIB="${TENSORFOLD_ATTIC_MIB:-auto}"            # SPARK_ATTIC_MIB
+ATTIC_MAX_MIB="${TENSORFOLD_ATTIC_MAX_MIB:-2044}"    # SPARK_ATTIC_MAX_MIB
+ATTIC_SOCKET="${TENSORFOLD_ATTIC_SOCKET:-/run/spark-attic/attic.sock}"
+ATTIC_KEY_FILE="${TENSORFOLD_ATTIC_KEY_FILE:-/etc/spark-attic/key}"
+ATTIC_STATUS_FILE="${TENSORFOLD_ATTIC_STATUS_FILE:-/run/spark-attic/status.json}"
 RUN_DIR="${TENSORFOLD_RUN_DIR:-/run/tensorfold}"
 DRY_RUN="${TENSORFOLD_CHECK_ALL:-}"
 unset TENSORFOLD_API_KEYS
@@ -70,6 +76,10 @@ done
 [[ -s "${TF_RANK_SECRET_FILE:-}" ]] || die "no rank secret at ${TF_RANK_SECRET_FILE:-(TF_RANK_SECRET_FILE unset)}"
 [[ -n "${MASTER_ADDR}" ]] || die "TF_TP_MASTER is empty"
 [[ -z "${REASONING_EFFORT}" || "${REASONING_EFFORT}" =~ ^(low|medium|high|xhigh)$ ]] || die "REASONING_EFFORT must be low, medium, high or xhigh"
+[[ "$ATTIC_MODE" =~ ^(auto|0|1)$ ]] || die "attic.mode (ATTIC_MODE) must be auto, 1 or 0, not ${ATTIC_MODE}"
+[[ "$ATTIC_MIB" == auto || ( "$ATTIC_MIB" =~ ^[1-9][0-9]*$ && $(( ATTIC_MIB % 2 )) -eq 0 ) ]] || \
+  die "attic.mib (ATTIC_MIB) must be auto or a positive even integer (multiple of 2 MiB), not ${ATTIC_MIB}"
+[[ "$ATTIC_MAX_MIB" =~ ^[1-9][0-9]*$ ]] || die "attic.maxMiB (ATTIC_MAX_MIB) must be a positive integer, not ${ATTIC_MAX_MIB}"
 mkdir -p /cache/calib "${RUN_DIR}"
 
 # ── 2. the command (upstream start.sh's SERVE and cmd1) ──
@@ -137,6 +147,108 @@ if ulimit -s 65536 2>/dev/null; then log "stack limit: $(ulimit -s) KiB"
 else log "WARN: could not raise the stack limit to 64 MiB (hard limit $(ulimit -Hs))"; fi
 if ulimit -l unlimited 2>/dev/null; then log "memlock limit: $(ulimit -l)"
 else log "WARN: could not lift the memlock limit ($(ulimit -l) KiB): the RoCE region may not pin"; fi
+
+# ── 3.5 spark-attic (upstream start.sh SPARK_ATTIC*): lend unused GB10 display
+# carveout from the host's atticd (bertholomus/spark-attic) to the KV pool. Each
+# rank probes its own node (this pod is hostNetwork'd on it) and borrows up to
+# ATTIC_MAX_MIB MiB when atticd is ready; auto skips a rank with no atticd.
+attic_probe_cmd() {
+  python3 - "$ATTIC_SOCKET" "$ATTIC_KEY_FILE" "$ATTIC_STATUS_FILE" \
+    "$ATTIC_MIB" "$ATTIC_MAX_MIB" "$ATTIC_MODE" "$DRY_RUN" <<'PY'
+import json, os, stat, sys, time
+sock, key, st_path, req_mib, max_mib, mode, dry = sys.argv[1:8]
+max_mib = int(max_mib)
+dry = (dry == "1")
+try:
+    s = os.stat(sock)
+    if not stat.S_ISSOCK(s.st_mode):
+        print("missing"); sys.exit(0)
+except OSError:
+    print("missing"); sys.exit(0)
+if not os.path.exists(key):
+    print("missing_key"); sys.exit(0)
+
+def check_once():
+    if not os.path.exists(st_path):
+        if req_mib != "auto":
+            return f"ok {int(req_mib)} ? ?"
+        if mode == "1":
+            return f"ok {min(1792, max_mib) // 2 * 2} ? ?"
+        return "no_status"
+    try:
+        with open(st_path) as f:
+            d = json.load(f)
+    except Exception as e:
+        return f"bad_status:{e}"
+    every_s = int(d.get("every_s") or 10)
+    updated = d.get("updated")
+    if isinstance(updated, (int, float)) and updated > 0:
+        age = time.time() - updated
+        if age > max(60, every_s * 4):
+            return f"stale:{int(age)}s"
+    state = str(d.get("state") or "")
+    if state != "ready":
+        why = str(d.get("why") or "").replace(" ", "_")
+        return f"not_ready:{state}:{why}" if why else f"not_ready:{state}"
+    size_mib = int(d.get("size_mib") or 0)
+    largest = int(d.get("largest_mib") or d.get("free_mib") or 0)
+    lent = int(d.get("lent_mib") or 0)
+    draining = int(d.get("draining_mib") or 0)
+    ver = str(d.get("version") or "?")
+    avail = (largest // 2) * 2
+    if avail < 2 and (lent > 0 or draining > 0):
+        if dry:
+            avail = (size_mib // 2) * 2
+        else:
+            return "wait_reclaim"
+    if req_mib == "auto":
+        mib = (min(avail, max_mib) // 2) * 2
+    else:
+        want = int(req_mib)
+        if want > avail:
+            return f"insufficient:want={want}MiB,avail={avail}MiB"
+        mib = want
+    if mib < 2:
+        return f"empty:size={size_mib}MiB"
+    return f"ok {mib} {size_mib} {ver}"
+
+deadline = time.time() + (0 if dry else 12)
+while True:
+    res = check_once()
+    if res != "wait_reclaim" or time.time() >= deadline:
+        if res == "wait_reclaim":
+            res = "busy:slices_still_lent"
+        print(res)
+        break
+    time.sleep(1)
+PY
+}
+
+ATTIC_ACTIVE=0
+ATTIC_BORROWED_MIB=0
+if [[ "${ATTIC_MODE}" != 0 ]]; then
+  res=$(attic_probe_cmd 2>/dev/null) || res="probe_error"
+  read -r status mib size ver <<<"${res}"
+  if [[ "${status}" == ok ]]; then
+    ATTIC_ACTIVE=1
+    ATTIC_BORROWED_MIB=${mib}
+    log "spark-attic: borrowing ${mib} MiB display carveout (atticd ${ver}, ${size} MiB pool)"
+  elif [[ "${ATTIC_MODE}" == 1 ]]; then
+    die "attic.mode=1 required on this rank, probe returned: ${res} (see https://github.com/bertholomus/spark-attic or set attic.mode=auto/0)"
+  elif [[ "${status}" != missing ]]; then
+    log "spark-attic: skipped (${res}); using ordinary device memory"
+  fi
+  unset res status mib size ver
+fi
+if (( ATTIC_ACTIVE == 1 )); then
+  # upstream start.sh sets these per-rank on the docker run; here the engine
+  # child inherits them from the entrypoint.
+  export TF_CUDA_CARVEOUT=1
+  export TF_CUDA_CARVEOUT_SOURCE=daemon
+  export TF_CUDA_CARVEOUT_SOCKET="${ATTIC_SOCKET}"
+  export TF_CUDA_CARVEOUT_KEY_FILE="${ATTIC_KEY_FILE}"
+  export TF_CUDA_CARVEOUT_MIB="${ATTIC_BORROWED_MIB}"
+fi
 
 # ── 4. rank 0: the vision sidecar listens first (upstream waits for its port before rank 0) ──
 listening() {   # listening <port>: a TCP socket in LISTEN state on it (hostNetwork: the node's)

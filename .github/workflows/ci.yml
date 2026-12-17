@@ -31,6 +31,9 @@ jobs:
           refuse --set serving.pool=0
           refuse --set serving.reasoningEffort=max
           refuse --set engine.kvSplit=2
+          refuse --set attic.mode=2
+          refuse --set attic.mib=3
+          refuse --set engine.env.TF_DSV41_OWN_PREFILL=0
           refuse --set model.variant=abliterated
           refuse --set topology.fabric.gidIndex=null
           refuse --set topology.fabric.workerAddr=
@@ -38,6 +41,10 @@ jobs:
             { echo "vision.enabled=false must render no vision ConfigMap"; exit 1; }
           [[ -z "$(helm template ci chart "${V[@]}" --set rankSecret.existingSecret=mine | yq 'select(.kind == "Secret" and .metadata.name == "*-rank-secret") | .metadata.name')" ]] ||
             { echo "rankSecret.existingSecret must render no rank secret"; exit 1; }
+          [[ -n "$(helm template ci chart "${V[@]}" | yq 'select(.kind == "Deployment" and .metadata.name == "*-leader") | .spec.template.spec.volumes[] | select(.name == "attic") | .name')" ]] ||
+            { echo "attic (upstream spark-attic) defaults must mount the host socket"; exit 1; }
+          [[ -z "$(helm template ci chart "${V[@]}" --set attic.mode=0 | yq 'select(.kind == "Deployment" and .metadata.name == "*-leader") | .spec.template.spec.volumes[] | select(.name == "attic") | .name')" ]] ||
+            { echo "attic.mode=0 must render no attic volume"; exit 1; }
       - name: kubeconform (rendered manifests against the Kubernetes schemas)
         run: |
           set -euo pipefail
