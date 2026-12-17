@@ -90,6 +90,17 @@ app.kubernetes.io/component: {{ .component }}
 {{- with $s.reasoningEffort }}{{ if not (has . (list "low" "medium" "high" "xhigh")) }}{{ fail (printf "serving.reasoningEffort is low, medium, high, xhigh or empty, not %s" .) }}{{ end }}{{ end }}
 {{- if not (has (toString .Values.model.variant) (list "stock" "derisked")) }}{{ fail (printf "model.variant is stock or derisked, not %v" .Values.model.variant) }}{{ end }}
 {{- if not (has (toString .Values.engine.kvSplit) (list "0" "1")) }}{{ fail "engine.kvSplit is 0 or 1" }}{{ end }}
+{{- $a := default dict .Values.attic -}}
+{{- $atticMode := default "auto" (toString $a.mode) -}}
+{{- if not (has $atticMode (list "auto" "0" "1")) }}{{ fail (printf "attic.mode is auto, 1 or 0, not %s" $atticMode) }}{{ end }}
+{{- $amib := default "auto" (toString $a.mib) -}}
+{{- if and (ne $amib "auto") (not (regexMatch "^[1-9][0-9]*$" $amib)) }}{{ fail "attic.mib must be auto or a positive integer" }}{{ end -}}
+{{- if and (ne $amib "auto") (ne (mod (int $amib) 2) 0) }}{{ fail "attic.mib must be a positive even number of MiB (multiples of 2)" }}{{ end }}
+{{- if not (regexMatch "^[1-9][0-9]*$" (default "2044" (toString $a.maxMiB))) }}{{ fail "attic.maxMiB must be a positive integer" }}{{ end }}
+{{- /* upstream start.sh: IMAGES_MODE=native requires OWN_PREFILL=1 */ -}}
+{{- $images := default "native" (toString (.Values.engine.env.TF_DSV41_IMAGES)) -}}
+{{- $ownPrefill := toString (.Values.engine.env.TF_DSV41_OWN_PREFILL) -}}
+{{- if and (eq $images "native") (eq $ownPrefill "0") }}{{ fail "TF_DSV41_IMAGES=native requires TF_DSV41_OWN_PREFILL=1 (upstream's check)" }}{{ end -}}
 {{- end -}}
 
 {{/*
@@ -122,6 +133,7 @@ Returns YAML of a map; callers render it sorted with dsv41.envList.
   "TF_DSV41_SESSIONS" (include "dsv41.bool" $e.sessions.enabled)
   "TF_DSV41_SESSION_SLOTS" (toString $e.sessions.slots)
   "TF_DSV41_SESSION_RAM_MIB" (toString $e.sessions.ramMiB)
+  "TF_DSV41_SESSION_MARKS" (include "dsv41.bool" $e.sessions.marks)
   "TF_DSV41_SESSION_DISK" "/sessions"
   "TF_DSV41_SESSION_DISK_GIB" (toString $e.sessions.diskGiB)
   "TF_DSV41_CALIB_DIR" "/cache/calib"
@@ -208,6 +220,11 @@ Returns YAML of a map; callers render it sorted with dsv41.envList.
 - {name: TENSORFOLD_MEMGUARD_GIB, value: {{ $v.memory.guardGiB | quote }}}
 - {name: TENSORFOLD_MEMGUARD_HOLD_S, value: {{ $v.memory.guardHoldS | quote }}}
 - {name: TENSORFOLD_MEMGUARD_HARD_GIB, value: {{ $v.memory.guardHardGiB | quote }}}
+{{- if ne (toString $v.attic.mode) "0" }}
+- {name: TENSORFOLD_ATTIC_MODE, value: {{ default "auto" (toString $v.attic.mode) | quote }}}
+- {name: TENSORFOLD_ATTIC_MIB, value: {{ default "auto" (toString $v.attic.mib) | quote }}}
+- {name: TENSORFOLD_ATTIC_MAX_MIB, value: {{ default "2044" (toString $v.attic.maxMiB) | quote }}}
+{{- end }}
 {{- if eq (int .rank) 0 }}
 {{- with (include "dsv41.authSecretName" .root) }}
 - name: TENSORFOLD_API_KEYS
@@ -302,6 +319,11 @@ containers:
       - {name: models, mountPath: /prepared, subPath: {{ include "dsv41.stateSub" .root }}/prepared}
       - {name: models, mountPath: /sessions, subPath: {{ include "dsv41.stateSub" .root }}/sessions}
       - {name: models, mountPath: /cache, subPath: {{ include "dsv41.stateSub" .root }}/cache}
+{{- if ne (toString $v.attic.mode) "0" }}
+      # spark-attic (upstream start.sh): the host's atticd socket and key
+      - {name: attic, mountPath: /run/spark-attic}
+      - {name: attic-key, mountPath: /etc/spark-attic/key, readOnly: true}
+{{- end }}
       - {name: rank-secret, mountPath: /run/secrets/tensorfold, readOnly: true}
       - {name: serve, mountPath: /etc/tensorfold}
       - {name: rdma, mountPath: /dev/infiniband}
@@ -379,6 +401,16 @@ volumes:
     emptyDir:
       medium: Memory
       sizeLimit: 1Mi
+{{- if ne (toString $v.attic.mode) "0" }}
+  - name: attic
+    hostPath:
+      path: /run/spark-attic
+      type: DirectoryOrCreate
+  - name: attic-key
+    hostPath:
+      path: /etc/spark-attic/key
+      type: FileOrCreate
+{{- end }}
 {{- if $v.prepare.enabled }}
   - name: tmp
     emptyDir:

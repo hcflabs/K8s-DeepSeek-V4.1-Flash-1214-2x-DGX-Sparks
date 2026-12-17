@@ -4,8 +4,8 @@ Derived from `MiaAI-Lab/DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks` (git remote
 `upstream`, read-only). This repository started as a copy of it; the Docker
 launcher was replaced by a Helm chart.
 
-- **Pinned upstream ref:** `main` at `67f7fe4` (2026-12-15; 76 engine patches,
-  `zig/patches-upstream/0001`-`0076`, and 2 inputs patches in
+- **Pinned upstream ref:** `main` at `e3eaf5b` (2026-12-16; 92 engine patches,
+  `zig/patches-upstream/0001`-`0093`, and 2 inputs patches in
   `zig/patches-inputs/`, which upstream's Dockerfile no longer applies).
 - **Engine:** upstream [ashhart/TensorFold](https://github.com/ashhart/TensorFold)
   at `TF_REF` `83b5b7f1`; Zig 0.17.0 on `nvcr.io/nvidia/pytorch:26.07-py3`. The
@@ -27,7 +27,7 @@ launcher was replaced by a Helm chart.
 | Path | Use |
 | --- | --- |
 | `zig/Dockerfile`, `zig/patches-upstream/` (and `zig/patches-inputs/`) | the image build context |
-| `chart/files/vision/` | upstream `tools/vision/`, the vision sidecar's code (a ConfigMap, mounted at `/vision`) |
+| `chart/files/vision/` | upstream `tools/vision/`, the vision sidecar's code (a ConfigMap, mounted at `/vision`; runtime files only — `test_image_processor.py` is upstream's CPU regression test and does not ship) |
 | `tools/` | client-side checks (`validate.py`, `smoke.py`, `bench.py`, `toolcheck.py`, `anthropiccheck.py`, ...): point them at the Service URL. `gpu_validate.sh`, `selftest.py` and the spill/KV-shard checks drive upstream's `start.sh` and do not apply here |
 | `docs/upstream/` | upstream's README (and its `hero.webp`) and CHANGELOG, for reference |
 | `CREDITS.md`, `NOTICE`, `LICENSE` | |
@@ -50,6 +50,8 @@ launcher was replaced by a Helm chart.
 | rank 1 started first | either order: each rank waits for its peer `TF_TP_PLAN_TIMEOUT` (`engine.planTimeoutS`, 1800) |
 | `$STATE_DIR/rank-secret`, copied to the worker | a Secret (`rankSecret.*`; generated once, kept across upgrades), mode 0400, `TF_RANK_SECRET_FILE=/run/secrets/tensorfold/rank-secret` |
 | `API_KEY=1` key file | `auth.*` secret, written to `--api-key-file` one key a line |
+| the `SPARK_ATTIC*` probe and per-rank `TF_CUDA_CARVEOUT_*` env (lend the GB10 display carveout from atticd to the KV pool) | `attic.*` + `serve.sh`: each rank probes its own node's atticd socket at launch (no ssh; the pod sits on the node) and exports `TF_CUDA_CARVEOUT_*` for the engine child when active. The socket dir and key file are mounted at upstream's paths whenever `attic.mode` is not "0". `auto` (default) skips a rank with no atticd; `1` fails fast; `0` disables it |
+| the new `dsv41_engine_env` keys (`SESSION_MARKS`, `PREFILL_PIECES`, `PREFILL_DECODE_ROWS`, `SSE_PACE`; optional `PROGRAMS_MAX`) | `engine.sessions.marks`, `engine.env.<TF_*>` | the CI fixture (`chart/ci/upstream-engine-env.txt`) is regenerated from upstream's `scripts/config.sh`; `TF_DSV41_IMAGES=native` requires `TF_DSV41_OWN_PREFILL=1` is a render-time check |
 
 Differences, on purpose:
 
@@ -80,7 +82,7 @@ Differences, on purpose:
 
 ```bash
 git fetch upstream
-git diff 67f7fe4 upstream/main --stat -- zig scripts/config.sh start.sh scripts/prepare.sh scripts/generate_assets.sh tools/vision
+git diff e3eaf5b upstream/main --stat -- zig scripts/config.sh start.sh scripts/prepare.sh scripts/generate_assets.sh tools/vision
 ```
 
 - `zig/**`: take it (`git checkout upstream/main -- zig`), then
