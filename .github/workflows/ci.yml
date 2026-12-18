@@ -34,6 +34,8 @@ jobs:
           refuse --set attic.mode=2
           refuse --set attic.mib=3
           refuse --set engine.env.TF_DSV41_OWN_PREFILL=0
+          refuse --set engine.env.TF_DSV41_PREFILL_ROWS=17
+          refuse --set engine.env.TF_DSV41_PREFILL_ROWS=4096
           refuse --set model.variant=abliterated
           refuse --set topology.fabric.gidIndex=null
           refuse --set topology.fabric.workerAddr=
