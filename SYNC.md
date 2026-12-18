@@ -4,8 +4,8 @@ Derived from `MiaAI-Lab/DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks` (git remote
 `upstream`, read-only). This repository started as a copy of it; the Docker
 launcher was replaced by a Helm chart.
 
-- **Pinned upstream ref:** `main` at `e3eaf5b` (2026-12-16; 92 engine patches,
-  `zig/patches-upstream/0001`-`0093`, and 2 inputs patches in
+- **Pinned upstream ref:** `main` at `e3571c7` (2026-12-18; 109 engine patches,
+  `zig/patches-upstream/0001`-`0110`, and 2 inputs patches in
   `zig/patches-inputs/`, which upstream's Dockerfile no longer applies).
 - **Engine:** upstream [ashhart/TensorFold](https://github.com/ashhart/TensorFold)
   at `TF_REF` `83b5b7f1`; Zig 0.17.0 on `nvcr.io/nvidia/pytorch:26.07-py3`. The
@@ -52,6 +52,11 @@ launcher was replaced by a Helm chart.
 | `API_KEY=1` key file | `auth.*` secret, written to `--api-key-file` one key a line |
 | the `SPARK_ATTIC*` probe and per-rank `TF_CUDA_CARVEOUT_*` env (lend the GB10 display carveout from atticd to the KV pool) | `attic.*` + `serve.sh`: each rank probes its own node's atticd socket at launch (no ssh; the pod sits on the node) and exports `TF_CUDA_CARVEOUT_*` for the engine child when active. The socket dir and key file are mounted at upstream's paths whenever `attic.mode` is not "0". `auto` (default) skips a rank with no atticd; `1` fails fast; `0` disables it |
 | the new `dsv41_engine_env` keys (`SESSION_MARKS`, `PREFILL_PIECES`, `PREFILL_DECODE_ROWS`, `SSE_PACE`; optional `PROGRAMS_MAX`) | `engine.sessions.marks`, `engine.env.<TF_*>` | the CI fixture (`chart/ci/upstream-engine-env.txt`) is regenerated from upstream's `scripts/config.sh`; `TF_DSV41_IMAGES=native` requires `TF_DSV41_OWN_PREFILL=1` is a render-time check |
+| `THINKING_BUDGET_LOW/MEDIUM`, `LOOP_GUARD` (rank 0 `--thinking-budget-low/medium`, `--loop-guard`, 0106) | `serving.thinkingBudgetLow`, `.thinkingBudgetMedium`, `.loopGuard` | serve.sh appends the flags only when set; the chart defaults match upstream's (0, 0, off) |
+| `POST_BOOT_GIB`, `SESSION_RESIDENT_GIB` (opt-in memory knobs) | `engine.postBootGiB`, `engine.sessions.residentGiB` | "" (unset) by default, matching upstream: the vars only reach the engine when the chart sets them; the CI fixture is unchanged |
+| `PREFILL_OLDEST_PCT` (0099), `PREFILL_ROWS`, `LOOKUP_MAX_ROWS` (→ `TF_DSV41_MAX_ROWS`) | `engine.env.<TF_*>` | opt-in like `PROGRAMS_MAX`; `TF_DSV41_PREFILL_ROWS` gets upstream's `check_prefill_rows` at render time (32-2048, multiple of 16; no `PF_4K` in this chart) |
+| `VISION_WARMUP`, `VISION_EMBED_CACHE_MIB`, `VISION_MALLOC_TUNING` | `vision.warmup`, `.embedCacheMiB`, `.mallocTuning` | the sidecar's env/args: `--cache-mib`, `VISION_WARMUP=1`, and the `MALLOC_*` glibc settings; defaults match upstream (off/0) |
+| `scripts/memguard.sh`'s `LC_ALL=C` fix (EPOCHREALTIME decimal separator) | `serve.sh` | the in-container guards export `LC_ALL=C` too |
 
 Differences, on purpose:
 
@@ -82,7 +87,7 @@ Differences, on purpose:
 
 ```bash
 git fetch upstream
-git diff e3eaf5b upstream/main --stat -- zig scripts/config.sh start.sh scripts/prepare.sh scripts/generate_assets.sh tools/vision
+git diff e3571c7 upstream/main --stat -- zig scripts/config.sh start.sh scripts/prepare.sh scripts/generate_assets.sh tools/vision
 ```
 
 - `zig/**`: take it (`git checkout upstream/main -- zig`), then

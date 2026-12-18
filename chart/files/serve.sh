@@ -26,6 +26,9 @@
 # Env: set by the chart (see templates/_helpers.tpl). TENSORFOLD_CHECK_ALL=1
 # prints the command and exits.
 set -euo pipefail
+# EPOCHREALTIME's decimal separator and awk's numeric parsing follow the locale
+# (upstream scripts/memguard.sh): keep the guards parseable on any worker.
+export LC_ALL=C
 
 RANK="${TENSORFOLD_NODE_RANK:?TENSORFOLD_NODE_RANK must be set}"
 API_PORT="${TENSORFOLD_API_PORT:-8888}"
@@ -36,6 +39,9 @@ MAX_TOKENS="${TENSORFOLD_MAX_TOKENS:-32768}"
 THINKING="${TENSORFOLD_THINKING:-1}"
 DRAFTS="${TENSORFOLD_DRAFTS:-1}"
 REASONING_EFFORT="${TENSORFOLD_REASONING_EFFORT:-}"
+THINKING_BUDGET_LOW="${TENSORFOLD_THINKING_BUDGET_LOW:-0}"
+THINKING_BUDGET_MEDIUM="${TENSORFOLD_THINKING_BUDGET_MEDIUM:-0}"
+LOOP_GUARD="${TENSORFOLD_LOOP_GUARD:-0}"
 EXTRA_ARGS="${TENSORFOLD_EXTRA_ARGS:-}"
 VISION="${TENSORFOLD_VISION:-0}"
 VISION_PORT="${TENSORFOLD_VISION_PORT:-18950}"
@@ -89,6 +95,9 @@ if [[ "${RANK}" == 0 ]]; then
   [[ "${THINKING}" != 0 ]] || CMD+=(--no-thinking)
   [[ "${DRAFTS}" != 0 ]] || CMD+=(--no-drafts)
   [[ -z "${REASONING_EFFORT}" ]] || CMD+=(--reasoning-effort "${REASONING_EFFORT}")
+  [[ "${THINKING_BUDGET_LOW}" == 0 ]] || CMD+=(--thinking-budget-low "${THINKING_BUDGET_LOW}")
+  [[ "${THINKING_BUDGET_MEDIUM}" == 0 ]] || CMD+=(--thinking-budget-medium "${THINKING_BUDGET_MEDIUM}")
+  [[ "${LOOP_GUARD}" != 1 ]] || CMD+=(--loop-guard)
   if [[ -n "${API_KEYS}" ]]; then
     # --api-key-file: one key a line, owner-only. The secret holds them space-separated.
     keyfile="${RUN_DIR}/api-keys"

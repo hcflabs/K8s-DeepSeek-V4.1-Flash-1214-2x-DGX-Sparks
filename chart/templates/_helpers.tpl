@@ -101,6 +101,9 @@ app.kubernetes.io/component: {{ .component }}
 {{- $images := default "native" (toString (.Values.engine.env.TF_DSV41_IMAGES)) -}}
 {{- $ownPrefill := toString (.Values.engine.env.TF_DSV41_OWN_PREFILL) -}}
 {{- if and (eq $images "native") (eq $ownPrefill "0") }}{{ fail "TF_DSV41_IMAGES=native requires TF_DSV41_OWN_PREFILL=1 (upstream's check)" }}{{ end -}}
+{{- /* upstream check_prefill_rows (no PF_4K in this chart): 32-2048, multiple of 16 */ -}}
+{{- $pr := get .Values.engine.env "TF_DSV41_PREFILL_ROWS" -}}
+{{- if and (not (kindIs "invalid" $pr)) (ne (toString $pr) "") (or (not (regexMatch "^[1-9][0-9]{1,3}$" (toString $pr))) (lt (int $pr) 32) (gt (int $pr) 2048) (ne (mod (int $pr) 16) 0)) }}{{ fail "engine.env.TF_DSV41_PREFILL_ROWS must be a multiple of 16 from 32 to 2048 (upstream check_prefill_rows)" }}{{ end -}}
 {{- end -}}
 
 {{/*
@@ -145,6 +148,8 @@ Returns YAML of a map; callers render it sorted with dsv41.envList.
   "HF_HUB_OFFLINE" "1"
 -}}
 {{- with include "dsv41.optional" $e.serveDipGiB }}{{ $_ := set $m "TF_DSV41_SERVE_DIP_GIB" . }}{{ end -}}
+{{- with include "dsv41.optional" $e.postBootGiB }}{{ $_ := set $m "TF_DSV41_POST_BOOT_GIB" . }}{{ end -}}
+{{- with include "dsv41.optional" $e.sessions.residentGiB }}{{ $_ := set $m "TF_DSV41_SESSION_RESIDENT_GIB" . }}{{ end -}}
 {{- with include "dsv41.optional" $e.expertTopp }}
 {{- $_ := set $m "TF_DSV41_EXPERT_TOPP" . }}
 {{- $_ := set $m "TF_DSV41_ADAPT_BYPASS" "0" }}
@@ -207,6 +212,9 @@ Returns YAML of a map; callers render it sorted with dsv41.envList.
 - {name: TENSORFOLD_THINKING, value: {{ include "dsv41.bool" $s.thinking | quote }}}
 - {name: TENSORFOLD_DRAFTS, value: {{ include "dsv41.bool" $s.drafts | quote }}}
 - {name: TENSORFOLD_REASONING_EFFORT, value: {{ $s.reasoningEffort | default "" | quote }}}
+- {name: TENSORFOLD_THINKING_BUDGET_LOW, value: {{ $s.thinkingBudgetLow | default 0 | int | quote }}}
+- {name: TENSORFOLD_THINKING_BUDGET_MEDIUM, value: {{ $s.thinkingBudgetMedium | default 0 | int | quote }}}
+- {name: TENSORFOLD_LOOP_GUARD, value: {{ include "dsv41.bool" $s.loopGuard | quote }}}
 - {name: TENSORFOLD_EXTRA_ARGS, value: {{ $s.extraArgs | default "" | quote }}}
 - {name: TENSORFOLD_VISION, value: {{ include "dsv41.bool" $v.vision.enabled | quote }}}
 - {name: TENSORFOLD_VISION_PORT, value: {{ $v.vision.port | quote }}}
@@ -348,9 +356,17 @@ containers:
     imagePullPolicy: {{ $v.image.pullPolicy }}
     command: [python3, /vision/vision_encoder.py, --model, /model, --host, 127.0.0.1,
               --port, {{ $v.vision.port | quote }}, --max-images, {{ $v.vision.maxImages | quote }},
-              --max-rows, {{ $v.vision.maxRows | quote }}]
+              --max-rows, {{ $v.vision.maxRows | quote }}, --cache-mib, {{ $v.vision.embedCacheMiB | default 0 | int | quote }}]
     env:
       - {name: VISION_PRELOAD, value: "1"}
+{{- if $v.vision.warmup }}
+      - {name: VISION_WARMUP, value: "1"}
+{{- end }}
+{{- if $v.vision.mallocTuning }}
+      - {name: MALLOC_ARENA_MAX, value: "2"}
+      - {name: MALLOC_MMAP_THRESHOLD_, value: "131072"}
+      - {name: MALLOC_TRIM_THRESHOLD_, value: "131072"}
+{{- end }}
       # the GPU rank 0 was given: the sidecar asks for none of its own
       - {name: NVIDIA_VISIBLE_DEVICES, value: all}
       - {name: NVIDIA_DRIVER_CAPABILITIES, value: "compute,utility"}

@@ -11,7 +11,7 @@ image:
   # Built from zig/ by scripts/build-image.sh (or the image workflow): upstream
   # publishes none. The tag is scripts/image-tag.sh's (CI checks it matches).
   repository: ghcr.io/hcflabs/dsv41-flash-1214-tensorfold
-  tag: "dsv41-mul1-tp2-61b951c4bf15"
+  tag: "dsv41-mul1-tp2-b8fada8cbca9"
   digest: ""            # optional immutable pin, e.g. "sha256:..."
   pullPolicy: IfNotPresent
 imagePullSecrets: []
@@ -94,6 +94,9 @@ serving:
   thinking: true         # THINKING (false: --no-thinking)
   reasoningEffort: high  # REASONING_EFFORT: low | medium | high | xhigh | "" (template default)
   drafts: true           # DRAFTS: DSpark speculative decoding (TF_DSV41_DRAFTS & co.; false: --no-drafts)
+  thinkingBudgetLow: 0       # THINKING_BUDGET_LOW (0106): per-effort reasoning token cap when a request omits thinking_budget (0: disabled; only set when > 0)
+  thinkingBudgetMedium: 0    # THINKING_BUDGET_MEDIUM (0106): same, for medium effort
+  loopGuard: false           # LOOP_GUARD (0106): --loop-guard closes a reasoning trace that repeats itself verbatim
   extraArgs: ""          # extra `./start.sh` args: appended to rank 0's tensorfold-dsv41 serve
   # Extra env on both ranks, as a list (after engine.env; prefer engine.env for TF_* keys).
   extraEnv: []
@@ -106,6 +109,9 @@ vision:
   port: 18950            # VISION_PORT (TF_DSV41_VISION_ADDR=127.0.0.1:<port>)
   maxImages: 50          # VISION_MAX_IMAGES
   maxRows: 40000         # VISION_MAX_ROWS: visual tokens a request
+  warmup: false            # VISION_WARMUP: encode a synthetic frame once at preload (first client image is never the warm one)
+  embedCacheMiB: 0         # VISION_EMBED_CACHE_MIB: CPU LRU of encoded image spans, 0-4096 (0: off)
+  mallocTuning: false      # VISION_MALLOC_TUNING: glibc MALLOC_ARENA_MAX/MMAP/TRIM envs for the sidecar
   waitSeconds: 300       # rank 0 waits this long for the sidecar's port (upstream 60)
   resources:
     limits:
@@ -133,6 +139,7 @@ engine:
   floorGiB: "3.5"        # FLOOR_GIB (TF_DSV41_FLOOR_GIB): the engine's admission floor
   floorHardGiB: "2.0"    # FLOOR_HARD_GIB
   serveDipGiB: "2.0"     # SERVE_DIP_GIB ("" leaves it unset)
+  postBootGiB: ""        # POST_BOOT_GIB (TF_DSV41_POST_BOOT_GIB): reserve for memory that grows once after startup (graphs, host programs, Engram cache, held sessions); "" leaves it unset (engine default 0)
   planTimeoutS: 1800     # PLAN_TIMEOUT (TF_TP_PLAN_TIMEOUT): how long a rank waits for its peer
   stallExitS: 300        # STALL_EXIT_S (TF_DSV41_STALL_EXIT_S)
   sessions:
@@ -141,6 +148,7 @@ engine:
     marks: false         # SESSION_MARKS (TF_DSV41_SESSION_MARKS): 0090-0092 extra prompt snapshots at the system block and a rewind point (0/off, 1/on)
     ramMiB: 256          # SESSION_RAM_MIB
     diskGiB: 64          # SESSION_DISK_GIB
+    residentGiB: ""        # SESSION_RESIDENT_GIB (TF_DSV41_SESSION_RESIDENT_GIB): optional cap on idle session state kept in the KV pool in GiB ("" = unlimited, 0 = none idle)
   # Every other variable of upstream's dsv41_engine_env, with upstream's defaults,
   # on both ranks and in the AOT enumeration (the init container), sorted by name.
   # Override a key here; null drops it. The keys the values above set can be
