@@ -35,7 +35,7 @@ API_PORT="${TENSORFOLD_API_PORT:-8888}"
 SERVED_NAME="${TENSORFOLD_SERVED_MODEL_NAME:-DeepSeek-V4.1-Flash-1214}"
 CONTEXT="${TENSORFOLD_CONTEXT:-1048576}"
 PARALLEL="${TENSORFOLD_PARALLEL:-4}"
-MAX_TOKENS="${TENSORFOLD_MAX_TOKENS:-32768}"
+MAX_TOKENS="${TENSORFOLD_MAX_TOKENS:-262144}"
 THINKING="${TENSORFOLD_THINKING:-1}"
 DRAFTS="${TENSORFOLD_DRAFTS:-1}"
 REASONING_EFFORT="${TENSORFOLD_REASONING_EFFORT:-}"
@@ -116,6 +116,7 @@ fi
 
 log "model: ${TENSORFOLD_VARIANT:-stock} (${SERVED_NAME})"
 log "exec: ${CMD[*]}"
+log "memory guardrails: pool=${TF_DSV41_POOL_TOKENS:-?} tokens (context=${CONTEXT}, parallel=${PARALLEL}), floors hard=${TF_DSV41_FLOOR_HARD_GIB:-?} / ws=${TF_DSV41_PF_WS_FLOOR_GIB:-?} / graph=${TF_DSV41_GRAPH_FLOOR_GIB:-?} GiB, caches graphs_max=${TF_DSV41_GRAPHS_MAX:-?} programs_max=${TF_DSV41_PROGRAMS_MAX:-?}${TF_DSV41_DRAFT_GRAPHS_MAX:+ draft_graphs_max=${TF_DSV41_DRAFT_GRAPHS_MAX}}, memguard=${MEMGUARD_GIB} GiB"
 log "env: $(env | grep -E '^(TF_|TENSORFOLD_TOOL|NCCL_|HF_HUB)' | grep -v '^TF_RANK_SECRET' | LC_ALL=C sort | tr '\n' ' ')"
 if [[ -n "${DRY_RUN}" ]]; then log "check-all: not launching"; exit 0; fi
 
@@ -315,8 +316,18 @@ end_engine() {
   sleep 15; kill -KILL "${ENGINE}" 2>/dev/null || true
 }
 
+meminfo_summary() {
+  awk '
+    /^(MemTotal|MemFree|MemAvailable|Buffers|Cached|Mapped|Dirty|Writeback|AnonPages|Shmem|Slab|SReclaimable|SUnreclaim|Unevictable|Mlocked|SwapFree):/ {
+      k = $1; sub(/:$/, "", k)
+      printf "%s%s=%dMiB", (n++ ? " " : ""), k, int($2 / 1024)
+    }
+    END { if (n) printf "\n" }
+  ' "${TENSORFOLD_MEMINFO:-/proc/meminfo}" 2>/dev/null
+}
+
 memguard() {
-  local floor_kb hard_kb hold_us a now since=0 hard_low=0
+  local floor_kb hard_kb hold_us a now since=0 low_min=0 hard_low=0 trigger
   floor_kb=$(awk -v g="${MEMGUARD_GIB}" 'BEGIN { printf "%d", g * 1048576 }')
   hard_kb=$(awk -v g="${MEMGUARD_HARD_GIB}" 'BEGIN { printf "%d", g * 1048576 }')
   hold_us=$(awk -v h="${MEMGUARD_HOLD_S}" 'BEGIN { printf "%d", h * 1000000 }')
@@ -326,15 +337,22 @@ memguard() {
     a=$(awk '/^MemAvailable:/ { print $2; exit }' /proc/meminfo)
     now=${EPOCHREALTIME/./}
     if (( a >= floor_kb )); then
-      (( since == 0 )) || log "memguard: under the floor for $(( (now - since) / 1000 )) ms and recovered: no kill"
-      since=0; hard_low=0; continue
+      (( since == 0 )) || log "memguard: MemAvailable was under the ${MEMGUARD_GIB} GiB floor for $(( (now - since) / 1000 )) ms (lowest $(( low_min / 1024 )) MiB) and recovered: no kill"
+      since=0; low_min=0; hard_low=0; continue
     fi
-    (( since )) || since=${now}
+    if (( since == 0 )); then since=${now}; low_min=${a}; fi
+    (( a < low_min )) && low_min=${a}
     if (( a < hard_kb )); then hard_low=$((hard_low + 1)); else hard_low=0; fi
     if (( hard_low < 2 && now - since < hold_us )); then continue; fi
-    kill -KILL "${ENGINE}" 2>/dev/null || true
-    log "memguard: MemAvailable $(( a / 1024 )) MiB under the floor: killed the engine"
-    ps -eo rss,pid,comm --sort=-rss 2>/dev/null | head -6 | sed 's/^/    /'
+    if (( hard_low >= 2 )); then trigger=hard; else trigger=sustained; fi
+    # Kill first, log afterwards: on a machine that is already thrashing every command ahead of the kill costs time.
+    if kill -KILL "${ENGINE}" 2>/dev/null; then
+      log "memguard: trigger=${trigger} host=$(hostname 2>/dev/null || echo unknown) container=rank-${RANK} sample=$(( a / 1024 ))MiB lowest=$(( low_min / 1024 ))MiB elapsed=$(( (now - since) / 1000 ))ms floor=${MEMGUARD_GIB}GiB/${MEMGUARD_HOLD_S}s hard=${MEMGUARD_HARD_GIB}GiB: killed the engine"
+      meminfo_summary | sed 's/^/    meminfo: /'
+      ps -eo rss,pid,comm --sort=-rss 2>/dev/null | head -6 | sed 's/^/    /'
+    else
+      log "memguard: trigger=${trigger} host=$(hostname 2>/dev/null || echo unknown) container=rank-${RANK} sample=$(( a / 1024 ))MiB lowest=$(( low_min / 1024 ))MiB elapsed=$(( (now - since) / 1000 ))ms floor=${MEMGUARD_GIB}GiB/${MEMGUARD_HOLD_S}s hard=${MEMGUARD_HARD_GIB}GiB: could not kill the engine (pid ${ENGINE} already gone?)"
+    fi
     return
   done
 }

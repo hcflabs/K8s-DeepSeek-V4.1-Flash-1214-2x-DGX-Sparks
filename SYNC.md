@@ -4,8 +4,8 @@ Derived from `MiaAI-Lab/DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks` (git remote
 `upstream`, read-only). This repository started as a copy of it; the Docker
 launcher was replaced by a Helm chart.
 
-- **Pinned upstream ref:** `main` at `e3571c7` (2026-12-18; 109 engine patches,
-  `zig/patches-upstream/0001`-`0110`, and 2 inputs patches in
+- **Pinned upstream ref:** `main` at `f8a3630` (2026-12-20, v1.5.2; 117 engine
+  patches, `zig/patches-upstream/0001`-`0118`, and 2 inputs patches in
   `zig/patches-inputs/`, which upstream's Dockerfile no longer applies).
 - **Engine:** upstream [ashhart/TensorFold](https://github.com/ashhart/TensorFold)
   at `TF_REF` `83b5b7f1`; Zig 0.17.0 on `nvcr.io/nvidia/pytorch:26.07-py3`. The
@@ -27,7 +27,7 @@ launcher was replaced by a Helm chart.
 | Path | Use |
 | --- | --- |
 | `zig/Dockerfile`, `zig/patches-upstream/` (and `zig/patches-inputs/`) | the image build context |
-| `chart/files/vision/` | upstream `tools/vision/`, the vision sidecar's code (a ConfigMap, mounted at `/vision`; runtime files only — `test_image_processor.py` is upstream's CPU regression test and does not ship) |
+| `chart/files/vision/` | upstream `tools/vision/`, the vision sidecar's code (a ConfigMap, mounted at `/vision`; runtime files only — `jpeg_recovery.py` is the truncated-JPEG subprocess helper the image processor loads from its parent; `test_image_processor.py` and `test_vision_cache.py` are upstream's CPU regression tests and do not ship) |
 | `tools/` | client-side checks (`validate.py`, `smoke.py`, `bench.py`, `toolcheck.py`, `anthropiccheck.py`, ...): point them at the Service URL. `gpu_validate.sh`, `selftest.py` and the spill/KV-shard checks drive upstream's `start.sh` and do not apply here |
 | `docs/upstream/` | upstream's README (and its `hero.webp`) and CHANGELOG, for reference |
 | `CREDITS.md`, `NOTICE`, `LICENSE` | |
@@ -51,12 +51,18 @@ launcher was replaced by a Helm chart.
 | `$STATE_DIR/rank-secret`, copied to the worker | a Secret (`rankSecret.*`; generated once, kept across upgrades), mode 0400, `TF_RANK_SECRET_FILE=/run/secrets/tensorfold/rank-secret` |
 | `API_KEY=1` key file | `auth.*` secret, written to `--api-key-file` one key a line |
 | the `SPARK_ATTIC*` probe and per-rank `TF_CUDA_CARVEOUT_*` env (lend the GB10 display carveout from atticd to the KV pool) | `attic.*` + `serve.sh`: each rank probes its own node's atticd socket at launch (no ssh; the pod sits on the node) and exports `TF_CUDA_CARVEOUT_*` for the engine child when active. The socket dir and key file are mounted at upstream's paths whenever `attic.mode` is not "0". `auto` (default) skips a rank with no atticd; `1` fails fast; `0` disables it |
-| the new `dsv41_engine_env` keys (`SESSION_MARKS`, `PREFILL_PIECES`, `PREFILL_DECODE_ROWS`, `SSE_PACE`; optional `PROGRAMS_MAX`) | `engine.sessions.marks`, `engine.env.<TF_*>` | the CI fixture (`chart/ci/upstream-engine-env.txt`) is regenerated from upstream's `scripts/config.sh`; `TF_DSV41_IMAGES=native` requires `TF_DSV41_OWN_PREFILL=1` is a render-time check |
+| the new `dsv41_engine_env` keys (`SESSION_MARKS`, `PREFILL_PIECES`, `PREFILL_DECODE_ROWS`, `SSE_PACE`) | `engine.sessions.marks`, `engine.env.<TF_*>` | the CI fixture (`chart/ci/upstream-engine-env.txt`) is regenerated from upstream's `scripts/config.sh`; `TF_DSV41_IMAGES=native` requires `TF_DSV41_OWN_PREFILL=1` is a render-time check |
 | `THINKING_BUDGET_LOW/MEDIUM`, `LOOP_GUARD` (rank 0 `--thinking-budget-low/medium`, `--loop-guard`, 0106) | `serving.thinkingBudgetLow`, `.thinkingBudgetMedium`, `.loopGuard` | serve.sh appends the flags only when set; the chart defaults match upstream's (0, 0, off) |
 | `POST_BOOT_GIB`, `SESSION_RESIDENT_GIB` (opt-in memory knobs) | `engine.postBootGiB`, `engine.sessions.residentGiB` | "" (unset) by default, matching upstream: the vars only reach the engine when the chart sets them; the CI fixture is unchanged |
-| `PREFILL_OLDEST_PCT` (0099), `PREFILL_ROWS`, `LOOKUP_MAX_ROWS` (→ `TF_DSV41_MAX_ROWS`) | `engine.env.<TF_*>` | opt-in like `PROGRAMS_MAX`; `TF_DSV41_PREFILL_ROWS` gets upstream's `check_prefill_rows` at render time (32-2048, multiple of 16; no `PF_4K` in this chart) |
-| `VISION_WARMUP`, `VISION_EMBED_CACHE_MIB`, `VISION_MALLOC_TUNING` | `vision.warmup`, `.embedCacheMiB`, `.mallocTuning` | the sidecar's env/args: `--cache-mib`, `VISION_WARMUP=1`, and the `MALLOC_*` glibc settings; defaults match upstream (off/0) |
+| `PREFILL_OLDEST_PCT` (0099), `PREFILL_ROWS`, `LOOKUP_MAX_ROWS` (→ `TF_DSV41_MAX_ROWS`) | `engine.env.<TF_*>` | opt-in via `engine.env`; `TF_DSV41_PREFILL_ROWS` gets upstream's `check_prefill_rows` at render time (32-2048, multiple of 16; no `PF_4K` in this chart) |
+| `VISION_WARMUP`, `VISION_EMBED_CACHE_MIB`, `VISION_MALLOC_TUNING` | `vision.warmup`, `.embedCacheMiB`, `.mallocTuning` | the sidecar's env/args: `--cache-mib`, `VISION_WARMUP=1`, and the `MALLOC_*` glibc settings; defaults match upstream (off/0, and `MALLOC_TUNING` on since v1.5.2) |
 | `scripts/memguard.sh`'s `LC_ALL=C` fix (EPOCHREALTIME decimal separator) | `serve.sh` | the in-container guards export `LC_ALL=C` too |
+| `ENGINE_NCCL_TRIM`, `ENGINE_MALLOC_TUNING`, `ARENA`, `EX_STACKS`, `STREAM_LAZY` (v1.5.2 memory reclaim defaults), `GRAPHS_MAX` (24), `PROGRAMS_MAX` (64), optional `DRAFT_GRAPHS_MAX`, and `resolve_runtime_floors`' derived `PF_WS_FLOOR_GIB`/`GRAPH_FLOOR_GIB` | `engine.ncclTrim`, `.mallocTuning`, `.arena`, `.exStacks`, `.streamLazy`, `.graphsMax`, `.programsMax`, `.draftGraphsMax`, `.pfWsFloorGiB`, `.graphFloorGiB` | `_helpers.tpl` renders them exactly as upstream's `dsv41_engine_env` (the CI fixture carries the defaults) and re-derives the floors the way `resolve_runtime_floors` does; CI checks the derivation at `floorHardGiB` 3.2/3.4. Opt-outs drop the vars; explicit `NCCL_*` keys in `engine.env` win over the trim defaults |
+| `MAX_TOKENS` default 262144 | `serving.maxTokens` default 262144 | upstream's v1.5.0 default (was 32768); the engine clamps it to the remaining context room |
+| `VISION_IDLE_UNLOAD_S` (upstream's `60` default applies only to `VISION_ON_WORKER=1`, else `0`) and `VISION_PRELOAD=0` when it is nonzero | `vision.idleUnloadS` (default `0`: the sidecar runs in the leader pod, upstream's head node) | the sidecar's `--idle-unload-s` and the conditional `VISION_PRELOAD`; CI checks both |
+| vision sidecar `#284`/`f66b07a`/`0118` (streaming weight load into preallocated params + shard page-cache drop, segmented reply framing, monotonic idle clock, truncated-JPEG recovery) | `chart/files/vision/`, plus `jpeg_recovery.py` in the vision ConfigMap and its `items` mount | `jpeg_recovery.py` must sit at `/vision/jpeg_recovery.py`, the sibling path `image_processor.py` loads it from |
+| 0111/0112 knobs `TF_TP_ROCE_EXT_VERBS`, `TF_TP_ROCE_INLINE`, `TF_DSV41_L2PF_SKIP_IX`, and `TF_DSV41_BOOT_TRACE` | `engine.env.<TF_*>` | pass-through; the first three get upstream `start.sh`'s render-time range checks |
+| `scripts/memguard.sh` diagnostics (trigger/lowest/elapsed log fields, `/proc/meminfo` summary beside the process snapshot) | `serve.sh`'s in-container memguard | same meminfo summary and kill log; upstream's `docker kill` retry loop has no counterpart here (the guard signals the engine PID directly) |
 
 Differences, on purpose:
 
@@ -79,7 +85,14 @@ Differences, on purpose:
   `nvidia.com/gpu` request of its own), as upstream's two containers share it.
 - **Not ported:** the prepared-state marker and "running config differs" check
   (a values change rolls the pods), `stop.sh`'s log saving (Kubernetes keeps
-  container logs), the systemd unit, the `opt_*.sh` tuning loops, `port*.sh`.
+  container logs), the systemd unit, the `opt_*.sh` tuning loops, `port*.sh`,
+  and upstream's Docker/SSH 2-Spark fleet scripts (`scripts/fleet-doctor.py`,
+  `scripts/weights-integrity.py`, `scripts/hang-capture.sh`: they inspect
+  `docker` containers and read `scripts/config.sh`/`nodes.sh`; this repo drives
+  the cluster with `scripts/verify-dsv41.sh` and `scripts/smoke-dsv41.sh`).
+  `start.sh`'s `wait_vision` early-exit log tailing has no counterpart either:
+  the sidecar is its own container in the pod, so Kubernetes reports its exit
+  and logs natively (rank 0 still waits `vision.waitSeconds` for the port).
   `engine.env` and `serving.extraArgs` pass raw `TF_*` settings and serve flags
   through, but the chart does not check them.
 
@@ -87,7 +100,7 @@ Differences, on purpose:
 
 ```bash
 git fetch upstream
-git diff e3571c7 upstream/main --stat -- zig scripts/config.sh start.sh scripts/prepare.sh scripts/generate_assets.sh tools/vision
+git diff f8a3630 upstream/main --stat -- zig scripts/config.sh start.sh scripts/prepare.sh scripts/generate_assets.sh tools/vision
 ```
 
 - `zig/**`: take it (`git checkout upstream/main -- zig`), then

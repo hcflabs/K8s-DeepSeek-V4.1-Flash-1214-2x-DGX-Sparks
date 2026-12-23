@@ -11,7 +11,7 @@ image:
   # Built from zig/ by scripts/build-image.sh (or the image workflow): upstream
   # publishes none. The tag is scripts/image-tag.sh's (CI checks it matches).
   repository: ghcr.io/hcflabs/dsv41-flash-1214-tensorfold
-  tag: "dsv41-mul1-tp2-b8fada8cbca9"
+  tag: "dsv41-mul1-tp2-d8a2bd6625aa"
   digest: ""            # optional immutable pin, e.g. "sha256:..."
   pullPolicy: IfNotPresent
 imagePullSecrets: []
@@ -90,7 +90,7 @@ serving:
   context: 1048576       # CONTEXT: positions one request may use (the model's window at most)
   pool: 1572864          # POOL_TOKENS: the shared FP8 MLA KV pool (1.5M tokens: leaves RAM headroom)
   parallelRequests: 4    # PARALLEL: streams sharing the pool (1-16)
-  maxTokens: 32768       # MAX_TOKENS: a reply's budget when a request sets none
+  maxTokens: 262144      # MAX_TOKENS: a reply's budget when a request sets none (clamped to remaining context room)
   thinking: true         # THINKING (false: --no-thinking)
   reasoningEffort: high  # REASONING_EFFORT: low | medium | high | xhigh | "" (template default)
   drafts: true           # DRAFTS: DSpark speculative decoding (TF_DSV41_DRAFTS & co.; false: --no-drafts)
@@ -111,7 +111,8 @@ vision:
   maxRows: 40000         # VISION_MAX_ROWS: visual tokens a request
   warmup: false            # VISION_WARMUP: encode a synthetic frame once at preload (first client image is never the warm one)
   embedCacheMiB: 0         # VISION_EMBED_CACHE_MIB: CPU LRU of encoded image spans, 0-4096 (0: off)
-  mallocTuning: false      # VISION_MALLOC_TUNING: glibc MALLOC_ARENA_MAX/MMAP/TRIM envs for the sidecar
+  mallocTuning: true       # VISION_MALLOC_TUNING: glibc MALLOC_ARENA_MAX/MMAP/TRIM envs for the sidecar
+  idleUnloadS: 0           # VISION_IDLE_UNLOAD_S: idle seconds before the sidecar unloads its weights (0: keep resident; nonzero also skips startup preload, VISION_PRELOAD=0; upstream's 60 default is only for VISION_ON_WORKER=1)
   waitSeconds: 300       # rank 0 waits this long for the sidecar's port (upstream 60)
   resources:
     limits:
@@ -140,6 +141,17 @@ engine:
   floorHardGiB: "2.0"    # FLOOR_HARD_GIB
   serveDipGiB: "2.0"     # SERVE_DIP_GIB ("" leaves it unset)
   postBootGiB: ""        # POST_BOOT_GIB (TF_DSV41_POST_BOOT_GIB): reserve for memory that grows once after startup (graphs, host programs, Engram cache, held sessions); "" leaves it unset (engine default 0)
+  pfWsFloorGiB: ""        # PF_WS_FLOOR_GIB (TF_DSV41_PF_WS_FLOOR_GIB): 4K/TBO workspace floor; "" derives max(3.0, floorHardGiB)
+  graphFloorGiB: ""       # GRAPH_FLOOR_GIB (TF_DSV41_GRAPH_FLOOR_GIB): CUDA graph capture floor; "" derives max(3.5, floorHardGiB+0.0625, pfWsFloorGiB+0.125)
+  graphsMax: 24           # GRAPHS_MAX (TF_DSV41_GRAPHS_MAX): row/decode graph keys per cache (24 = up to 48 split graphs; 0 disables)
+  programsMax: 64         # PROGRAMS_MAX (TF_DSV41_PROGRAMS_MAX): host program arenas per cache (0 keeps every program)
+  draftGraphsMax: ""      # DRAFT_GRAPHS_MAX (TF_DSV41_DRAFT_GRAPHS_MAX): optional cap on DSpark draft graphs ("" leaves the engine default 64; 0 disables)
+  # Upstream's memory reclaim defaults (all on; set false / "0" to opt out):
+  ncclTrim: true          # ENGINE_NCCL_TRIM: cap NCCL to 4 ch x 2 MiB (Simple proto under RoCE; ~1.13 GiB shmem saved; explicit NCCL_* in engine.env override)
+  mallocTuning: true      # ENGINE_MALLOC_TUNING: glibc MALLOC_ARENA_MAX=2 / MMAP / TRIM envs on both ranks (~1.4 GiB boot heap returned to Linux)
+  arena: "pack"           # ARENA (TF_DSV41_ARENA): pack permanent boot GPU buffers into one contiguous mapping; "0" or "off" disables
+  exStacks: true          # EX_STACKS (TF_DSV41_EX_STACKS): read routed+shared expert suh/svh stacks in place (~0.55 GiB GPU RAM saved)
+  streamLazy: true        # STREAM_LAZY (TF_DSV41_STREAM_LAZY): allocate the 256 MiB 1M-ctx stream top-k scratch only while streaming prefills run
   planTimeoutS: 1800     # PLAN_TIMEOUT (TF_TP_PLAN_TIMEOUT): how long a rank waits for its peer
   stallExitS: 300        # STALL_EXIT_S (TF_DSV41_STALL_EXIT_S)
   sessions:

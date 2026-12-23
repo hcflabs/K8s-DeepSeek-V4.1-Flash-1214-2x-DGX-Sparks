@@ -22,6 +22,8 @@ metadata:
 data:
   vision_encoder.py: |-
 {{ .Files.Get "files/vision/vision_encoder.py" | indent 4 }}
+  jpeg_recovery.py: |-
+{{ .Files.Get "files/vision/jpeg_recovery.py" | indent 4 }}
   video_frames.py: |-
 {{ .Files.Get "files/vision/video_frames.py" | indent 4 }}
   inference-config.json: |-

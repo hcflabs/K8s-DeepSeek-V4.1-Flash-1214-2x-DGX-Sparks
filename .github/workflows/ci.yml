@@ -39,6 +39,19 @@ jobs:
           refuse --set model.variant=abliterated
           refuse --set topology.fabric.gidIndex=null
           refuse --set topology.fabric.workerAddr=
+          refuse --set engine.floorHardGiB=0
+          refuse --set engine.floorHardGiB=4
+          refuse --set engine.graphsMax=-1
+          refuse --set engine.programsMax=5000000000
+          refuse --set engine.draftGraphsMax=abc
+          refuse --set engine.pfWsFloorGiB=abc
+          refuse --set vision.maxImages=0
+          refuse --set vision.maxRows=100
+          refuse --set vision.embedCacheMiB=5000
+          refuse --set vision.idleUnloadS=1000000
+          refuse --set engine.env.TF_TP_ROCE_EXT_VERBS=2
+          refuse --set engine.env.TF_TP_ROCE_INLINE=100000
+          refuse --set engine.env.TF_DSV41_L2PF_SKIP_IX=2
           [[ -z "$(helm template ci chart "${V[@]}" --set vision.enabled=false | yq 'select(.kind == "ConfigMap" and .metadata.name == "*-vision") | .metadata.name')" ]] ||
             { echo "vision.enabled=false must render no vision ConfigMap"; exit 1; }
           [[ -z "$(helm template ci chart "${V[@]}" --set rankSecret.existingSecret=mine | yq 'select(.kind == "Secret" and .metadata.name == "*-rank-secret") | .metadata.name')" ]] ||
@@ -47,6 +60,13 @@ jobs:
             { echo "attic (upstream spark-attic) defaults must mount the host socket"; exit 1; }
           [[ -z "$(helm template ci chart "${V[@]}" --set attic.mode=0 | yq 'select(.kind == "Deployment" and .metadata.name == "*-leader") | .spec.template.spec.volumes[] | select(.name == "attic") | .name')" ]] ||
             { echo "attic.mode=0 must render no attic volume"; exit 1; }
+          vis_env() { helm template ci chart "${V[@]}" "$@" | yq 'select(.kind == "Deployment" and (.metadata.name | test("-leader$"))) | .spec.template.spec.containers[] | select(.name == "vision") | .env[] | select(.name == "VISION_PRELOAD") | .value'; }
+          vis_cmd() { helm template ci chart "${V[@]}" "$@" | yq 'select(.kind == "Deployment" and (.metadata.name | test("-leader$"))) | .spec.template.spec.containers[] | select(.name == "vision") | .command | join(" ")'; }
+          [[ "$(vis_env)" == 1 ]] || { echo "the vision sidecar preloads by default"; exit 1; }
+          [[ "$(vis_env --set vision.idleUnloadS=60)" == 0 ]] || { echo "vision.idleUnloadS>0 must skip the startup preload (VISION_PRELOAD=0)"; exit 1; }
+          [[ "$(vis_cmd --set vision.idleUnloadS=60)" == *"--idle-unload-s 60 "* ]] || { echo "vision.idleUnloadS must reach the sidecar as --idle-unload-s"; exit 1; }
+          [[ -n "$(helm template ci chart "${V[@]}" | yq 'select(.kind == "Deployment" and .metadata.name == "*-leader") | .spec.template.spec.volumes[] | select(.name == "vision") | .configMap.items[] | select(.key == "jpeg_recovery.py") | .path')" ]] ||
+            { echo "the vision ConfigMap must mount jpeg_recovery.py (truncated-JPEG recovery)"; exit 1; }
       - name: kubeconform (rendered manifests against the Kubernetes schemas)
         run: |
           set -euo pipefail
@@ -86,6 +106,22 @@ jobs:
             check "$r" TF_DSV41_L2PF_MB 24 --set engine.env.TF_DSV41_L2PF_MB=24
             check "$r" TF_DSV41_LOOKUP "" --set engine.env.TF_DSV41_LOOKUP=null
             check "$r" TF_X 7 --set engine.env.TF_X=7
+            check "$r" MALLOC_ARENA_MAX 2
+            check "$r" MALLOC_ARENA_MAX "" --set engine.mallocTuning=false
+            check "$r" NCCL_PROTO Simple
+            check "$r" NCCL_MAX_NCHANNELS "" --set engine.ncclTrim=false
+            check "$r" NCCL_PROTO LL --set engine.env.NCCL_PROTO=LL
+            check "$r" TF_DSV41_ARENA pack
+            check "$r" TF_DSV41_ARENA "" --set engine.arena=0
+            check "$r" TF_DSV41_EX_STACKS 1 --set engine.exStacks=true
+            check "$r" TF_DSV41_EX_STACKS "" --set engine.exStacks=false
+            check "$r" TF_DSV41_STREAM_LAZY 1
+            check "$r" TF_DSV41_GRAPHS_MAX 0 --set engine.graphsMax=0
+            check "$r" TF_DSV41_PROGRAMS_MAX 0 --set engine.programsMax=0
+            check "$r" TF_DSV41_DRAFT_GRAPHS_MAX 8 --set engine.draftGraphsMax=8
+            check "$r" TF_DSV41_PF_WS_FLOOR_GIB 3.2 --set engine.floorHardGiB=3.2
+            check "$r" TF_DSV41_GRAPH_FLOOR_GIB 3.525 --set engine.floorHardGiB=3.4
+            check "$r" TF_DSV41_PF_WS_FLOOR_GIB 4.0 --set engine.floorHardGiB=3.2 --set engine.pfWsFloorGiB=4
           done
           check leader TENSORFOLD_SERVED_MODEL_NAME DeepSeek-V4.1-Flash-1214
           check leader TENSORFOLD_SERVED_MODEL_NAME DeepSeek-V4.1-Flash-1214-DERISKED --set model.variant=derisked

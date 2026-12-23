@@ -85,6 +85,9 @@ key in `engine.env`, or set it to `null` to drop it.
 
 A Spark's GPU shares its memory with the host; a rank that takes it all
 freezes the node. `serve.sh` refuses to launch below `memory.minAvailGiB` (110)
-and kills the engine when MemAvailable stays under `memory.guardGiB` (2.5); the
-engine keeps its own floors (`engine.floorGiB` 3.5, `.floorHardGiB` 2.0). Do
+and kills the engine when MemAvailable stays under `memory.guardGiB` (2.0); the
+engine keeps its own floors (`engine.floorGiB` 3.5, `.floorHardGiB` 2.0, and the
+derived `pfWsFloorGiB`/`graphFloorGiB`), and upstream's memory reclaim defaults
+(`engine.mallocTuning`, `.ncclTrim`, `.arena`, `.exStacks`, `.streamLazy`,
+`graphsMax` 24, `programsMax` 64) are on. Do
 not set a memory limit on the engine (it is killed while loading).

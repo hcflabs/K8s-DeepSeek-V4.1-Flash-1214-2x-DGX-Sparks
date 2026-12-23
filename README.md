@@ -17,8 +17,8 @@ on a k3s cluster instead of `./start.sh` and Docker:
   removed by domain weight modification), as `DeepSeek-V4.1-Flash-1214-DERISKED`.
   Fetch it with `scripts/prepare-model.sh --variant derisked` (or `both`).
 - **Engine:** upstream [ashhart/TensorFold](https://github.com/ashhart/TensorFold)
-  (`83b5b7f1`, `dsv41-serve`, TP=2) with **upstream's 74 GB10/TP2 patches**
-  (`zig/patches-upstream`) baked into the image this repository builds, and the
+  (`83b5b7f1`, `dsv41-serve`, TP=2) with **upstream's 117 GB10/TP2 patches**
+  (`zig/patches-upstream`, 0001-0118) baked into the image this repository builds, and the
   GPU vision/video sidecar (`dsv41-vision`) beside rank 0.
 - **API:** OpenAI-compatible (and Anthropic Messages), model id
   `DeepSeek-V4.1-Flash-1214`, port 8888 on the leader.
@@ -56,8 +56,9 @@ SYNC.md, ENVS.md        what was ported and how; every setting's chart value
   devices and GID index (upstream's Sparks use GID 3).
 - Matched GPU clocks on both Sparks (upstream: `nvidia-smi -lgc 0,2200`).
 - **Nothing else large on either GPU:** each rank holds ~99 GiB of weights plus
-  ~4.4 GiB of KV pool, and `serve.sh` waits for 110 GiB available before it
-  launches. Upstream leaves ~5.4 GiB free a Spark after load, vision included.
+  ~2.62 GiB of KV pool, and `serve.sh` waits for 110 GiB available before it
+  launches. Upstream leaves ~7.8-11.5 GiB free a Spark after load with the v1.5.2
+  memory reclaim defaults, vision included.
 - **Disk:** ~480 GiB on each node (checkpoint ~198 GiB, Engram shards ~189 GiB,
   the rank's packed tables ~94 GiB, assets), plus the engine's prepared cache and
   up to 64 GiB of sessions, plus ~30 GB for the image.

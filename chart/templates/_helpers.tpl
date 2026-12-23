@@ -78,6 +78,12 @@ app.kubernetes.io/component: {{ .component }}
 {{- printf "data/assets-ctx%d" (int .Values.serving.context) -}}
 {{- end -}}
 
+{{/* A GiB number as upstream config.sh's resolve_runtime_floors formats it: "%.1f" when integral, else "%.10g". */}}
+{{- define "dsv41.gib" -}}
+{{- $f := float64 . -}}
+{{- if eq $f (float64 (int $f)) }}{{ printf "%.1f" $f }}{{ else }}{{ printf "%.10g" $f }}{{ end -}}
+{{- end -}}
+
 {{/* Upstream start.sh's checks on the settings, at render time. */}}
 {{- define "dsv41.validate" -}}
 {{- $s := .Values.serving -}}
@@ -104,6 +110,52 @@ app.kubernetes.io/component: {{ .component }}
 {{- /* upstream check_prefill_rows (no PF_4K in this chart): 32-2048, multiple of 16 */ -}}
 {{- $pr := get .Values.engine.env "TF_DSV41_PREFILL_ROWS" -}}
 {{- if and (not (kindIs "invalid" $pr)) (ne (toString $pr) "") (or (not (regexMatch "^[1-9][0-9]{1,3}$" (toString $pr))) (lt (int $pr) 32) (gt (int $pr) 2048) (ne (mod (int $pr) 16) 0)) }}{{ fail "engine.env.TF_DSV41_PREFILL_ROWS must be a multiple of 16 from 32 to 2048 (upstream check_prefill_rows)" }}{{ end -}}
+{{- /* upstream check_runtime_memory_knobs: the memory knobs are non-negative numbers, FLOOR_HARD_GIB is in (0, FLOOR_GIB], cache caps are ints */ -}}
+{{- $e := .Values.engine -}}
+{{- $nonneg := "^[0-9]+(\\.[0-9]+)?$" -}}
+{{- if not (regexMatch $nonneg (toString $e.floorGiB)) }}{{ fail (printf "engine.floorGiB must be a non-negative number, not %v" $e.floorGiB) }}{{ end }}
+{{- if not (regexMatch $nonneg (toString $e.floorHardGiB)) }}{{ fail (printf "engine.floorHardGiB must be a non-negative number, not %v" $e.floorHardGiB) }}{{ end }}
+{{- if not (regexMatch $nonneg (toString $e.serveDipGiB)) }}{{ fail (printf "engine.serveDipGiB must be a non-negative number, not %v" $e.serveDipGiB) }}{{ end }}
+{{- range $k := list "postBootGiB" "pfWsFloorGiB" "graphFloorGiB" }}
+{{- with include "dsv41.optional" (index $e $k) }}
+{{- if not (regexMatch $nonneg .) }}{{ fail (printf "engine.%s must be a non-negative number, not %s" $k .) }}{{ end }}
+{{- end }}
+{{- end }}
+{{- with include "dsv41.optional" $e.sessions.residentGiB }}
+{{- if not (regexMatch $nonneg .) }}{{ fail (printf "engine.sessions.residentGiB must be a non-negative number, not %s" .) }}{{ end }}
+{{- end }}
+{{- $hard := float64 $e.floorHardGiB -}}
+{{- $floor := float64 $e.floorGiB -}}
+{{- if or (le $hard 0.0) (gt $hard $floor) }}{{ fail (printf "engine.floorHardGiB (%v) must be > 0 and <= engine.floorGiB (%v) (upstream's check)" $e.floorHardGiB $e.floorGiB) }}{{ end }}
+{{- $gm := include "dsv41.optional" $e.graphsMax -}}
+{{- if $gm }}{{ if or (not (regexMatch "^(0|[1-9][0-9]*)$" $gm)) (gt (int64 $gm) 2147483647) }}{{ fail (printf "engine.graphsMax must be an integer from 0 to 2147483647, not %s" $gm) }}{{ end }}{{ end }}
+{{- $pm := include "dsv41.optional" $e.programsMax -}}
+{{- if $pm }}{{ if or (not (regexMatch "^(0|[1-9][0-9]*)$" $pm)) (gt (int64 $pm) 4294967295) }}{{ fail (printf "engine.programsMax must be an integer from 0 to 4294967295, not %s" $pm) }}{{ end }}{{ end }}
+{{- $dm := include "dsv41.optional" $e.draftGraphsMax -}}
+{{- if $dm }}{{ if or (not (regexMatch "^(0|[1-9][0-9]*)$" $dm)) (gt (int64 $dm) 4294967295) }}{{ fail (printf "engine.draftGraphsMax must be an integer from 0 to 4294967295, not %s" $dm) }}{{ end }}{{ end }}
+{{- /* upstream vision_preflight */ -}}
+{{- $vis := .Values.vision -}}
+{{- if not (regexMatch "^[1-9][0-9]{0,8}$" (toString $vis.port)) }}{{ fail (printf "vision.port must be a positive integer, not %v" $vis.port) }}{{ end }}
+{{- $mi := int $vis.maxImages -}}
+{{- if or (lt $mi 1) (gt $mi 100) }}{{ fail (printf "vision.maxImages must be in 1..100, not %v" $vis.maxImages) }}{{ end }}
+{{- $mr := int $vis.maxRows -}}
+{{- if or (lt $mr 1024) (gt $mr 110000) }}{{ fail (printf "vision.maxRows must be in 1024..110000, not %v" $vis.maxRows) }}{{ end }}
+{{- $ec := include "dsv41.optional" $vis.embedCacheMiB | default "0" -}}
+{{- if or (not (regexMatch "^(0|[1-9][0-9]{0,3})$" $ec)) (gt (int $ec) 4096) }}{{ fail (printf "vision.embedCacheMiB must be an integer from 0 to 4096, not %s" $ec) }}{{ end }}
+{{- $iu := include "dsv41.optional" $vis.idleUnloadS | default "0" -}}
+{{- if not (regexMatch "^(0|[1-9][0-9]{0,5})$" $iu) }}{{ fail (printf "vision.idleUnloadS must be an integer from 0 to 999999, not %s" $iu) }}{{ end }}
+{{- if not (regexMatch "^[1-9][0-9]{0,8}$" (toString $vis.waitSeconds)) }}{{ fail (printf "vision.waitSeconds must be a positive integer, not %v" $vis.waitSeconds) }}{{ end }}
+{{- /* upstream start.sh's new optional ROCE / L2PF settings, passed through engine.env */ -}}
+{{- $ev := default dict $e.env -}}
+{{- with include "dsv41.optional" (get $ev "TF_TP_ROCE_EXT_VERBS") }}
+{{- if not (regexMatch "^(0|1)$" .) }}{{ fail (printf "engine.env.TF_TP_ROCE_EXT_VERBS must be 0 or 1, not %s" .) }}{{ end }}
+{{- end }}
+{{- with include "dsv41.optional" (get $ev "TF_TP_ROCE_INLINE") }}
+{{- if not (regexMatch "^(0|[1-9][0-9]{0,4})$" .) }}{{ fail (printf "engine.env.TF_TP_ROCE_INLINE must be a non-negative integer, not %s" .) }}{{ end }}
+{{- end }}
+{{- with include "dsv41.optional" (get $ev "TF_DSV41_L2PF_SKIP_IX") }}
+{{- if not (regexMatch "^(0|1)$" .) }}{{ fail (printf "engine.env.TF_DSV41_L2PF_SKIP_IX must be 0 or 1, not %s" .) }}{{ end }}
+{{- end }}
 {{- end -}}
 
 {{/*
@@ -150,6 +202,38 @@ Returns YAML of a map; callers render it sorted with dsv41.envList.
 {{- with include "dsv41.optional" $e.serveDipGiB }}{{ $_ := set $m "TF_DSV41_SERVE_DIP_GIB" . }}{{ end -}}
 {{- with include "dsv41.optional" $e.postBootGiB }}{{ $_ := set $m "TF_DSV41_POST_BOOT_GIB" . }}{{ end -}}
 {{- with include "dsv41.optional" $e.sessions.residentGiB }}{{ $_ := set $m "TF_DSV41_SESSION_RESIDENT_GIB" . }}{{ end -}}
+{{- /* upstream config.sh: memory reclaim defaults (ARENA, EX_STACKS, STREAM_LAZY, ENGINE_NCCL_TRIM, ENGINE_MALLOC_TUNING) and resolve_runtime_floors */ -}}
+{{- $hard := float64 $e.floorHardGiB -}}
+{{- $pfRaw := include "dsv41.optional" $e.pfWsFloorGiB -}}
+{{- $pf := 3.0 -}}
+{{- if $pfRaw }}{{ $pf = float64 $pfRaw }}{{ else if gt $hard 3.0 }}{{ $pf = $hard }}{{ end -}}
+{{- $graphRaw := include "dsv41.optional" $e.graphFloorGiB -}}
+{{- $graph := 3.5 -}}
+{{- if $graphRaw }}{{ $graph = float64 $graphRaw }}{{ else -}}
+{{- $a := addf $hard 0.0625 -}}
+{{- $b := addf $pf 0.125 -}}
+{{- if gt $a $graph }}{{ $graph = $a }}{{ end -}}
+{{- if gt $b $graph }}{{ $graph = $b }}{{ end -}}
+{{- end -}}
+{{- $_ := set $m "TF_DSV41_PF_WS_FLOOR_GIB" (include "dsv41.gib" $pf) -}}
+{{- $_ := set $m "TF_DSV41_GRAPH_FLOOR_GIB" (include "dsv41.gib" $graph) -}}
+{{- with include "dsv41.optional" $e.graphsMax }}{{ $_ := set $m "TF_DSV41_GRAPHS_MAX" . }}{{ end -}}
+{{- with include "dsv41.optional" $e.programsMax }}{{ $_ := set $m "TF_DSV41_PROGRAMS_MAX" . }}{{ end -}}
+{{- with include "dsv41.optional" $e.draftGraphsMax }}{{ $_ := set $m "TF_DSV41_DRAFT_GRAPHS_MAX" . }}{{ end -}}
+{{- $arena := toString (default "" $e.arena) -}}
+{{- if and $arena (ne $arena "0") (ne $arena "off") }}{{ $_ := set $m "TF_DSV41_ARENA" $arena }}{{ end -}}
+{{- if eq (include "dsv41.bool" $e.exStacks) "1" }}{{ $_ := set $m "TF_DSV41_EX_STACKS" "1" }}{{ end -}}
+{{- if eq (include "dsv41.bool" $e.streamLazy) "1" }}{{ $_ := set $m "TF_DSV41_STREAM_LAZY" "1" }}{{ end -}}
+{{- if eq (include "dsv41.bool" $e.ncclTrim) "1" -}}
+{{- $_ := set $m "NCCL_MAX_NCHANNELS" "4" -}}
+{{- $_ := set $m "NCCL_BUFFSIZE" "2097152" -}}
+{{- if eq (toString $e.commBackend) "roce" }}{{ $_ := set $m "NCCL_PROTO" "Simple" }}{{ end -}}
+{{- end -}}
+{{- if eq (include "dsv41.bool" $e.mallocTuning) "1" -}}
+{{- $_ := set $m "MALLOC_ARENA_MAX" "2" -}}
+{{- $_ := set $m "MALLOC_MMAP_THRESHOLD_" "131072" -}}
+{{- $_ := set $m "MALLOC_TRIM_THRESHOLD_" "131072" -}}
+{{- end -}}
 {{- with include "dsv41.optional" $e.expertTopp }}
 {{- $_ := set $m "TF_DSV41_EXPERT_TOPP" . }}
 {{- $_ := set $m "TF_DSV41_ADAPT_BYPASS" "0" }}
@@ -356,9 +440,12 @@ containers:
     imagePullPolicy: {{ $v.image.pullPolicy }}
     command: [python3, /vision/vision_encoder.py, --model, /model, --host, 127.0.0.1,
               --port, {{ $v.vision.port | quote }}, --max-images, {{ $v.vision.maxImages | quote }},
-              --max-rows, {{ $v.vision.maxRows | quote }}, --cache-mib, {{ $v.vision.embedCacheMiB | default 0 | int | quote }}]
+              --max-rows, {{ $v.vision.maxRows | quote }}, --idle-unload-s,
+              {{ $v.vision.idleUnloadS | default 0 | int | quote }}, --cache-mib, {{ $v.vision.embedCacheMiB | default 0 | int | quote }}]
     env:
-      - {name: VISION_PRELOAD, value: "1"}
+{{- /* upstream start.sh: VISION_PRELOAD=0 when VISION_IDLE_UNLOAD_S>0 (weights stay off the host during boot) */}}
+{{- $idle := int ($v.vision.idleUnloadS | default 0) }}
+      - {name: VISION_PRELOAD, value: {{ ternary "0" "1" (gt $idle 0) | quote }}}
 {{- if $v.vision.warmup }}
       - {name: VISION_WARMUP, value: "1"}
 {{- end }}
@@ -400,6 +487,7 @@ volumes:
       name: {{ include "dsv41.fullname" .root }}-vision
       items:
         - {key: vision_encoder.py, path: vision_encoder.py}
+        - {key: jpeg_recovery.py, path: jpeg_recovery.py}
         - {key: video_frames.py, path: video_frames.py}
         - {key: inference-config.json, path: inference/config.json}
         - {key: inference-image_processor.py, path: inference/image_processor.py}

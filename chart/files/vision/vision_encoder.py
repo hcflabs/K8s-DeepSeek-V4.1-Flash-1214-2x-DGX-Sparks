@@ -100,7 +100,7 @@ assert args.vision_n_layers > 0
 _model = None
 _lock = threading.Lock()
 _video_lock = threading.Lock()
-_last = time.time()
+_last = time.monotonic()
 _cache = OrderedDict()  # sha256 digest -> (rows, hash_u64, grid, bf16_bytes)
 _cache_bytes = 0
 _cache_max_bytes = max(0, a.cache_mib) << 20
@@ -135,8 +135,29 @@ def log(*x):
     print(time.strftime("%H:%M:%S"), *x, flush=True)
 
 
+def _drop_page_cache(path):
+    """Advise the kernel to drop read-once safetensors shard pages from unified-memory page cache."""
+    fadvise = getattr(os, "posix_fadvise", None)
+    dontneed = getattr(os, "POSIX_FADV_DONTNEED", None)
+    if fadvise is None or dontneed is None:
+        return
+    try:
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            fadvise(fd, 0, 0, dontneed)
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
+
+
 def load():
-    """ViT, aligner and the three delimiter vectors, bf16 on the GPU (the reference's dtypes)."""
+    """ViT, aligner and the three delimiter vectors, bf16 on the GPU (the reference's dtypes).
+
+    Streams tensors one-by-one into pre-allocated GPU parameters so CPU RAM never holds a second
+    full copy of the ~1 GiB vision weights alongside the GPU copy on unified-memory GB10 hosts,
+    and advises the kernel to drop read-once safetensors shard pages afterward.
+    """
     global _model
     if _model is not None:
         return _model
@@ -145,21 +166,43 @@ def load():
     t0 = time.time()
     idx = json.load(open(os.path.join(a.model, "model.safetensors.index.json")))["weight_map"]
     want = [k for k in idx if k.startswith(("vision.", "aligner.", "image_"))]
-    sd = {}
-    for f in sorted({idx[k] for k in want}):
-        with safe_open(os.path.join(a.model, f), framework="pt", device="cpu") as h:
-            for k in want:
-                if idx[k] == f:
-                    sd[k] = h.get_tensor(k)
     torch.set_default_dtype(torch.bfloat16)
     torch.set_default_device("cuda")  # as generate.py: the RoPE tables (get_vision_cos_sin) are made on it
     vit, aligner = ViT(args), Aligner(args)
-    vit.load_state_dict({k[len("vision."):]: v for k, v in sd.items() if k.startswith("vision.")}, strict=True)
-    aligner.load_state_dict({k[len("aligner."):]: v for k, v in sd.items() if k.startswith("aligner.")}, strict=True)
+    targets = {f"vision.{k}": v for k, v in vit.state_dict().items()}
+    targets.update({f"aligner.{k}": v for k, v in aligner.state_dict().items()})
+    delim_keys = ("image_start", "image_newline", "image_end")
+    expected = set(targets) | set(delim_keys)
+    found = set(want)
+    missing = sorted(expected - found)
+    unexpected = sorted(found - expected)
+    if missing or unexpected:
+        raise RuntimeError(f"vision checkpoint keys mismatch: missing={missing[:5]}, unexpected={unexpected[:5]}")
+    delim = {}
+    loaded = 0
+    for f in sorted({idx[k] for k in want}):
+        shard_path = os.path.join(a.model, f)
+        with safe_open(shard_path, framework="pt", device="cpu") as h:
+            for k in want:
+                if idx[k] != f:
+                    continue
+                t = h.get_tensor(k)
+                if k in targets:
+                    dst = targets[k]
+                    if tuple(t.shape) != tuple(dst.shape):
+                        raise RuntimeError(f"vision tensor {k} shape mismatch: {tuple(t.shape)} vs {tuple(dst.shape)}")
+                    with torch.no_grad():
+                        dst.copy_(t, non_blocking=False)
+                else:
+                    delim[k] = t.to("cuda", torch.bfloat16)
+                del t
+                loaded += 1
+        _drop_page_cache(shard_path)
     vit.eval(), aligner.eval()
-    delim = {k: sd[k].to("cuda", torch.bfloat16) for k in ("image_start", "image_newline", "image_end")}
+    gc.collect()
+    torch.cuda.empty_cache()
     _model = (vit, aligner, delim)
-    log(f"loaded {len(sd)} tensors in {time.time() - t0:.1f} s; cuda allocated {torch.cuda.memory_allocated() / 2**30:.2f} GiB")
+    log(f"loaded {loaded} tensors in {time.time() - t0:.1f} s; cuda allocated {torch.cuda.memory_allocated() / 2**30:.2f} GiB")
     return _model
 
 
@@ -327,6 +370,7 @@ def row_limit(req):
 
 
 def handle(req):
+    global _last
     recs = req.get("images") or []
     if not recs or len(recs) > a.max_images:
         raise ValueError("between 1 and %d images per request" % a.max_images)
@@ -376,7 +420,17 @@ def handle(req):
             if did_cuda:
                 gc.collect()
                 torch.cuda.empty_cache()
-    return out, b"".join(blobs)
+            _last = time.monotonic()
+    return out, blobs
+
+
+def send_reply(sock, hdr, blobs=()):
+    j = json.dumps(hdr).encode()
+    payload_len = sum(len(b) for b in blobs)
+    sock.sendall(struct.pack("<I", len(j)) + j + struct.pack("<Q", payload_len))
+    for blob in blobs:
+        if blob:
+            sock.sendall(blob)
 
 
 def recv_exact(s, n):
@@ -389,43 +443,46 @@ def recv_exact(s, n):
     return bytes(b)
 
 
+def handle_frame(s):
+    try:
+        (n,) = struct.unpack("<I", recv_exact(s, 4))
+    except ConnectionError:
+        return False
+    if n > (256 << 20):
+        return False
+    blobs = ()
+    try:
+        req = json.loads(recv_exact(s, n))
+        if req == {"ping": True}:
+            # Never take the encoder or decoder locks or extend the idle unload timer.
+            pong = b'{"ok":true}'
+            s.sendall(struct.pack("<I", len(pong)) + pong + struct.pack("<Q", 0))
+            return True
+        if "videos" in req:
+            try:
+                hdr = {"ok": True, "videos": decode_videos(req)}
+            except MediaError:
+                raise
+            except Exception as e:  # noqa: BLE001  (not one of our refusals: its text stays in the log)
+                log("video error:", repr(e))
+                raise MediaError("the video could not be processed") from e
+        else:
+            imgs, blobs = handle(req)
+            hdr = {"ok": True, "images": imgs}
+    except Exception as e:  # noqa: BLE001  (the error goes back to the client as a 400)
+        log("error:", repr(e))
+        hdr, blobs = {"ok": False, "error": str(e)[:500]}, ()
+        if isinstance(e, TooManyRows):
+            hdr["code"] = "too_many_rows"
+    send_reply(s, hdr, blobs)
+    return True
+
+
 class H(socketserver.BaseRequestHandler):
     def handle(self):
-        global _last
         s = self.request
-        while True:
-            try:
-                (n,) = struct.unpack("<I", recv_exact(s, 4))
-            except ConnectionError:
-                return
-            if n > (256 << 20):
-                return
-            try:
-                req = json.loads(recv_exact(s, n))
-                if req == {"ping": True}:
-                    # Never take the encoder or decoder locks or extend the idle unload timer.
-                    pong = b'{"ok":true}'
-                    s.sendall(struct.pack("<I", len(pong)) + pong + struct.pack("<Q", 0))
-                    continue
-                if "videos" in req:
-                    try:
-                        hdr, data = {"ok": True, "videos": decode_videos(req)}, b""
-                    except MediaError:
-                        raise
-                    except Exception as e:  # noqa: BLE001  (not one of our refusals: its text stays in the log)
-                        log("video error:", repr(e))
-                        raise MediaError("the video could not be processed") from e
-                else:
-                    imgs, data = handle(req)
-                    hdr = {"ok": True, "images": imgs}
-            except Exception as e:  # noqa: BLE001  (the error goes back to the client as a 400)
-                log("error:", repr(e))
-                hdr, data = {"ok": False, "error": str(e)[:500]}, b""
-                if isinstance(e, TooManyRows):
-                    hdr["code"] = "too_many_rows"
-            _last = time.time()
-            j = json.dumps(hdr).encode()
-            s.sendall(struct.pack("<I", len(j)) + j + struct.pack("<Q", len(data)) + data)
+        while handle_frame(s):
+            pass
 
 
 class S(socketserver.ThreadingMixIn, socketserver.TCPServer):
@@ -433,16 +490,23 @@ class S(socketserver.ThreadingMixIn, socketserver.TCPServer):
     daemon_threads = True
 
 
-def unloader():
+def maybe_unload_idle():
     global _model
+    with _lock:
+        if _model is not None and time.monotonic() - _last > a.idle_unload_s:
+            _model = None
+            _cache_clear()
+            gc.collect()
+            torch.cuda.empty_cache()
+            log("idle: weights unloaded")
+            return True
+    return False
+
+
+def unloader():
     while a.idle_unload_s > 0:
         time.sleep(30)
-        with _lock:
-            if _model is not None and time.time() - _last > a.idle_unload_s:
-                _model = None
-                _cache_clear()
-                torch.cuda.empty_cache()
-                log("idle: weights unloaded")
+        maybe_unload_idle()
 
 
 def warmup():
@@ -459,16 +523,19 @@ def main():
     global _last
     if os.environ.get("VISION_PRELOAD", "0") == "1":
         load()
+        with _lock:
+            _last = time.monotonic()
         if os.environ.get("VISION_WARMUP", "0") == "1":
             from concurrent.futures import ThreadPoolExecutor
 
             # Like a request, run on a short-lived thread. Propagate failures before binding.
-            t0 = time.time()
+            t0 = time.monotonic()
             with ThreadPoolExecutor(max_workers=1) as pool:
                 rows = pool.submit(warmup).result()
             gc.collect()
             torch.cuda.empty_cache()
-            _last = time.time()
+            with _lock:
+                _last = time.monotonic()
             log(f"vision warmup complete: {rows} rows in {_last - t0:.2f} s")
     threading.Thread(target=unloader, daemon=True).start()
     srv = S((a.host, a.port), H)
