@@ -6,7 +6,7 @@ description: >-
   (TP=2) across two NVIDIA DGX Spark nodes on Kubernetes/k3s with upstream
   TensorFold and Mia's AI Lab GB10/TP2 patches.
 type: application
-version: 0.3.0
+version: 0.4.0
 appVersion: "dsv41-mul1-tp2-d8a2bd6625aa"
 kubeVersion: ">=1.28.0-0"
 home: https://github.com/hcflabs/K8s-DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks
