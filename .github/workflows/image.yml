@@ -61,6 +61,7 @@ jobs:
         run: printf '%s\n' "${TOKEN}" | docker login ghcr.io -u "${ACTOR}" --password-stdin
       - name: Build and push
         env:
+          DOCKER_BUILDKIT: "1"
           IMAGE: ${{ steps.meta.outputs.repo }}:${{ steps.meta.outputs.tag }}
           M: ${{ toJSON(steps.meta.outputs) }}
         run: |

@@ -52,6 +52,19 @@ jobs:
           refuse --set engine.env.TF_TP_ROCE_EXT_VERBS=2
           refuse --set engine.env.TF_TP_ROCE_INLINE=100000
           refuse --set engine.env.TF_DSV41_L2PF_SKIP_IX=2
+          refuse --set serving.temperature=abc
+          refuse --set serving.temperature=-0.1
+          refuse --set serving.topP=0
+          refuse --set serving.topP=1.1
+          refuse --set serving.topK=-1
+          refuse --set serving.minP=2
+          refuse --set serving.toolGrammar=maybe
+          refuse --set engine.preparedOnly=maybe
+          refuse --set engine.preparedKey=abc
+          refuse --set engine.sessions.disk=maybe
+          refuse --set vision.adaptiveTokens=maybe
+          refuse --set engine.env.TF_DSV41_PREFILL_SHARE=0
+          refuse --set engine.env.TF_DSV41_PREFILL_SHARE=1.5
           [[ -z "$(helm template ci chart "${V[@]}" --set vision.enabled=false | yq 'select(.kind == "ConfigMap" and .metadata.name == "*-vision") | .metadata.name')" ]] ||
             { echo "vision.enabled=false must render no vision ConfigMap"; exit 1; }
           [[ -z "$(helm template ci chart "${V[@]}" --set rankSecret.existingSecret=mine | yq 'select(.kind == "Secret" and .metadata.name == "*-rank-secret") | .metadata.name')" ]] ||
@@ -65,6 +78,8 @@ jobs:
           [[ "$(vis_env)" == 1 ]] || { echo "the vision sidecar preloads by default"; exit 1; }
           [[ "$(vis_env --set vision.idleUnloadS=60)" == 0 ]] || { echo "vision.idleUnloadS>0 must skip the startup preload (VISION_PRELOAD=0)"; exit 1; }
           [[ "$(vis_cmd --set vision.idleUnloadS=60)" == *"--idle-unload-s 60 "* ]] || { echo "vision.idleUnloadS must reach the sidecar as --idle-unload-s"; exit 1; }
+          [[ "$(vis_cmd --set vision.adaptiveTokens=true)" == *"--adaptive-tokens"* ]] || { echo "vision.adaptiveTokens must reach the sidecar as --adaptive-tokens"; exit 1; }
+          [[ "$(vis_cmd)" != *"--adaptive-tokens"* ]] || { echo "--adaptive-tokens must be off by default"; exit 1; }
           [[ -n "$(helm template ci chart "${V[@]}" | yq 'select(.kind == "Deployment" and .metadata.name == "*-leader") | .spec.template.spec.volumes[] | select(.name == "vision") | .configMap.items[] | select(.key == "jpeg_recovery.py") | .path')" ]] ||
             { echo "the vision ConfigMap must mount jpeg_recovery.py (truncated-JPEG recovery)"; exit 1; }
       - name: kubeconform (rendered manifests against the Kubernetes schemas)
@@ -97,6 +112,7 @@ jobs:
               { echo "$c: the init container's engine env differs from upstream's"; exit 1; }
             r=1
           done
+          key=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
           for r in leader worker; do
             check "$r" TF_DSV41_DRAFTS 0 --set serving.drafts=false
             check "$r" TF_DSV41_SPEC_DRAFT 0 --set serving.drafts=false
@@ -122,6 +138,23 @@ jobs:
             check "$r" TF_DSV41_PF_WS_FLOOR_GIB 3.2 --set engine.floorHardGiB=3.2
             check "$r" TF_DSV41_GRAPH_FLOOR_GIB 3.525 --set engine.floorHardGiB=3.4
             check "$r" TF_DSV41_PF_WS_FLOOR_GIB 4.0 --set engine.floorHardGiB=3.2 --set engine.pfWsFloorGiB=4
+            check "$r" TENSORFOLD_TOOL_GRAMMAR 0
+            check "$r" TENSORFOLD_TOOL_GRAMMAR 1 --set serving.toolGrammar=true
+            check "$r" TENSORFOLD_TEMPERATURE 0.6 --set serving.temperature=0.6
+            check "$r" TENSORFOLD_TOP_P 0.95 --set serving.topP=0.95
+            check "$r" TENSORFOLD_TOP_K 20 --set serving.topK=20
+            check "$r" TENSORFOLD_MIN_P 0.05 --set serving.minP=0.05
+            check "$r" TF_DSV41_PREPARED_WRITE 1
+            check "$r" TF_DSV41_PREPARED_WRITE "" --set engine.preparedOnly=true
+            check "$r" TF_DSV41_PREPARED_ONLY 1 --set engine.preparedOnly=true
+            check "$r" TF_DSV41_PREPARED_KEY "$key" --set engine.preparedOnly=true --set engine.preparedKey="$key"
+            check "$r" TF_DSV41_SESSION_DISK /sessions
+            check "$r" TF_DSV41_SESSION_DISK "" --set engine.sessions.disk=false
+            check "$r" TF_DSV41_SESSION_DISK_GIB "" --set engine.sessions.disk=false
+            check "$r" TF_DSV41_SESSION_DISK_MIN "" --set engine.sessions.disk=false
+            check "$r" TF_DSV41_PF_MOE_FP8 0
+            check "$r" TF_DSV41_PF_MOE_FP8 1 --set engine.env.TF_DSV41_PF_MOE_FP8=1
+            check "$r" TF_DSV41_PREFILL_SHARE 0.65 --set engine.env.TF_DSV41_PREFILL_SHARE=0.65
           done
           check leader TENSORFOLD_SERVED_MODEL_NAME DeepSeek-V4.1-Flash-1214
           check leader TENSORFOLD_SERVED_MODEL_NAME DeepSeek-V4.1-Flash-1214-DERISKED --set model.variant=derisked
@@ -131,9 +164,11 @@ jobs:
             yq -N 'select(.kind == "Deployment") | .spec.template.spec | (.initContainers[], .containers[]) | .volumeMounts[] | select(.name == "models" and .subPath != null) | .mountPath + "=" + .subPath' | LC_ALL=C sort -u; }
           want=(/assets=data/assets-ctx1048576 /cache=data/derisked/cache /engram=data/engram-r0 /engram=data/engram-r1
                 /model=checkpoint-derisked /prepared=data/derisked/prepared /ref=ref/tensorfold
+                /root/.cache/tensorfold/file-digests=data/derisked/cache/file-digests
                 /sessions=data/derisked/sessions /tools=ref/tools)
           diff <(printf '%s\n' "${want[@]}") <(mounts --set model.variant=derisked) || { echo "derisked mounts differ"; exit 1; }
           [[ "$(mounts | grep -c 'derisked')" == 0 ]] || { echo "stock must mount no derisked folder"; exit 1; }
+          if grep -q '/sessions=' < <(mounts --set engine.sessions.disk=false); then echo "engine.sessions.disk=false must mount no /sessions"; exit 1; fi
           check leader TENSORFOLD_NODE_RANK 0
           check worker TENSORFOLD_NODE_RANK 1
           [[ -z "$(env_of worker TENSORFOLD_API_KEYS --set auth.apiKey=x)" ]] || { echo "the worker must not get the API keys"; exit 1; }

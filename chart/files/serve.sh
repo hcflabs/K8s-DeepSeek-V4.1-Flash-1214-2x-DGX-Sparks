@@ -42,6 +42,10 @@ REASONING_EFFORT="${TENSORFOLD_REASONING_EFFORT:-}"
 THINKING_BUDGET_LOW="${TENSORFOLD_THINKING_BUDGET_LOW:-0}"
 THINKING_BUDGET_MEDIUM="${TENSORFOLD_THINKING_BUDGET_MEDIUM:-0}"
 LOOP_GUARD="${TENSORFOLD_LOOP_GUARD:-0}"
+TEMPERATURE="${TENSORFOLD_TEMPERATURE:-}"
+TOP_P="${TENSORFOLD_TOP_P:-}"
+TOP_K="${TENSORFOLD_TOP_K:-}"
+MIN_P="${TENSORFOLD_MIN_P:-}"
 EXTRA_ARGS="${TENSORFOLD_EXTRA_ARGS:-}"
 VISION="${TENSORFOLD_VISION:-0}"
 VISION_PORT="${TENSORFOLD_VISION_PORT:-18950}"
@@ -72,7 +76,11 @@ die() { log "FATAL: $*"; exit 1; }
 # ── 1. inputs written by scripts/prepare-model.sh and the prepare init container ──
 [[ "${RANK}" == 0 || "${RANK}" == 1 ]] || die "TENSORFOLD_NODE_RANK is 0 or 1, not ${RANK}"
 [[ "${TF_TP_RANK:-}" == "${RANK}" ]] || die "TF_TP_RANK (${TF_TP_RANK:-unset}) is not this rank (${RANK})"
-[[ -s /model/config.json && -s /model/model.safetensors.index.json ]] || die "no checkpoint at /model (run scripts/prepare-model.sh for this node; model.variant=${TENSORFOLD_VARIANT:-stock})"
+if [[ "${TF_DSV41_PREPARED_ONLY:-0}" == 1 ]]; then
+  [[ -s /model/config.json && -s /model/tokenizer.json ]] || die "no prepared-only checkpoint inputs at /model (config.json and tokenizer.json are still read by the frontend; model.variant=${TENSORFOLD_VARIANT:-stock})"
+else
+  [[ -s /model/config.json && -s /model/model.safetensors.index.json ]] || die "no checkpoint at /model (run scripts/prepare-model.sh for this node; model.variant=${TENSORFOLD_VARIANT:-stock})"
+fi
 for l in 1 14; do
   [[ -s "/engram/engram-l${l}-r${RANK}of2.bin" ]] || die "no packed Engram table /engram/engram-l${l}-r${RANK}of2.bin: did the prepare init container run?"
 done
@@ -98,6 +106,10 @@ if [[ "${RANK}" == 0 ]]; then
   [[ "${THINKING_BUDGET_LOW}" == 0 ]] || CMD+=(--thinking-budget-low "${THINKING_BUDGET_LOW}")
   [[ "${THINKING_BUDGET_MEDIUM}" == 0 ]] || CMD+=(--thinking-budget-medium "${THINKING_BUDGET_MEDIUM}")
   [[ "${LOOP_GUARD}" != 1 ]] || CMD+=(--loop-guard)
+  [[ -z "${TEMPERATURE}" ]] || CMD+=(--temperature "${TEMPERATURE}")
+  [[ -z "${TOP_P}" ]] || CMD+=(--top-p "${TOP_P}")
+  [[ -z "${TOP_K}" ]] || CMD+=(--top-k "${TOP_K}")
+  [[ -z "${MIN_P}" ]] || CMD+=(--min-p "${MIN_P}")
   if [[ -n "${API_KEYS}" ]]; then
     # --api-key-file: one key a line, owner-only. The secret holds them space-separated.
     keyfile="${RUN_DIR}/api-keys"
