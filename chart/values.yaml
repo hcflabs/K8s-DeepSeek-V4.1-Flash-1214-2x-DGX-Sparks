@@ -11,7 +11,7 @@ image:
   # Built from zig/ by scripts/build-image.sh (or the image workflow): upstream
   # publishes none. The tag is scripts/image-tag.sh's (CI checks it matches).
   repository: ghcr.io/hcflabs/dsv41-flash-1214-tensorfold
-  tag: "dsv41-mul1-tp2-d8a2bd6625aa"
+  tag: "dsv41-mul1-tp2-84df67098562"
   digest: ""            # optional immutable pin, e.g. "sha256:..."
   pullPolicy: IfNotPresent
 imagePullSecrets: []
@@ -97,6 +97,12 @@ serving:
   thinkingBudgetLow: 0       # THINKING_BUDGET_LOW (0106): per-effort reasoning token cap when a request omits thinking_budget (0: disabled; only set when > 0)
   thinkingBudgetMedium: 0    # THINKING_BUDGET_MEDIUM (0106): same, for medium effort
   loopGuard: false           # LOOP_GUARD (0106): --loop-guard closes a reasoning trace that repeats itself verbatim
+  toolGrammar: false         # TOOL_GRAMMAR / TENSORFOLD_TOOL_GRAMMAR: 1 enables grammar enforcement on tool_choice="auto" (default 0 keeps auto unconstrained)
+  # Optional server-default sampling flags forwarded to tensorfold-dsv41 serve when a request omits them (unset: engine defaults)
+  temperature: ""            # TEMPERATURE: --temperature (non-negative number)
+  topP: ""                   # TOP_P: --top-p (decimal above 0 and at most 1)
+  topK: ""                   # TOP_K: --top-k (non-negative integer)
+  minP: ""                   # MIN_P: --min-p (decimal 0..1)
   extraArgs: ""          # extra `./start.sh` args: appended to rank 0's tensorfold-dsv41 serve
   # Extra env on both ranks, as a list (after engine.env; prefer engine.env for TF_* keys).
   extraEnv: []
@@ -109,10 +115,11 @@ vision:
   port: 18950            # VISION_PORT (TF_DSV41_VISION_ADDR=127.0.0.1:<port>)
   maxImages: 50          # VISION_MAX_IMAGES
   maxRows: 40000         # VISION_MAX_ROWS: visual tokens a request
-  warmup: false            # VISION_WARMUP: encode a synthetic frame once at preload (first client image is never the warm one)
+  warmup: false            # VISION_WARMUP: encode a synthetic frame once at preload (no effect while idleUnloadS>0; upstream warns to set idleUnloadS=0 to keep it)
   embedCacheMiB: 0         # VISION_EMBED_CACHE_MIB: CPU LRU of encoded image spans, 0-4096 (0: off)
+  adaptiveTokens: false    # VISION_ADAPTIVE_TOKENS: lower per-image vision_max_n_token to fit max_rows (--adaptive-tokens) instead of too_many_rows
   mallocTuning: true       # VISION_MALLOC_TUNING: glibc MALLOC_ARENA_MAX/MMAP/TRIM envs for the sidecar
-  idleUnloadS: 0           # VISION_IDLE_UNLOAD_S: idle seconds before the sidecar unloads its weights (0: keep resident; nonzero also skips startup preload, VISION_PRELOAD=0; upstream's 60 default is only for VISION_ON_WORKER=1)
+  idleUnloadS: 0           # VISION_IDLE_UNLOAD_S: idle seconds before the sidecar unloads its weights (0: keep resident; nonzero also skips startup preload, VISION_PRELOAD=0). The sidecar runs in the leader pod (upstream's head placement), so upstream's 60 default for VISION_ON_WORKER=1 does not apply here
   waitSeconds: 300       # rank 0 waits this long for the sidecar's port (upstream 60)
   resources:
     limits:
@@ -141,6 +148,8 @@ engine:
   floorHardGiB: "2.0"    # FLOOR_HARD_GIB
   serveDipGiB: "2.0"     # SERVE_DIP_GIB ("" leaves it unset)
   postBootGiB: ""        # POST_BOOT_GIB (TF_DSV41_POST_BOOT_GIB): reserve for memory that grows once after startup (graphs, host programs, Engram cache, held sessions); "" leaves it unset (engine default 0)
+  preparedOnly: false    # PREPARED_ONLY: 1 boots from verified /prepared images + manifest.json without raw checkpoint shards (config.json and tokenizer.json stay in checkpoint/; TF_DSV41_PREPARED_WRITE is then unset)
+  preparedKey: ""        # PREPARED_KEY: optional 64-hex key selector when /prepared holds multiple prepared keys
   pfWsFloorGiB: ""        # PF_WS_FLOOR_GIB (TF_DSV41_PF_WS_FLOOR_GIB): 4K/TBO workspace floor; "" derives max(3.0, floorHardGiB)
   graphFloorGiB: ""       # GRAPH_FLOOR_GIB (TF_DSV41_GRAPH_FLOOR_GIB): CUDA graph capture floor; "" derives max(3.5, floorHardGiB+0.0625, pfWsFloorGiB+0.125)
   graphsMax: 24           # GRAPHS_MAX (TF_DSV41_GRAPHS_MAX): row/decode graph keys per cache (24 = up to 48 split graphs; 0 disables)
@@ -155,10 +164,11 @@ engine:
   planTimeoutS: 1800     # PLAN_TIMEOUT (TF_TP_PLAN_TIMEOUT): how long a rank waits for its peer
   stallExitS: 300        # STALL_EXIT_S (TF_DSV41_STALL_EXIT_S)
   sessions:
-    enabled: true        # SESSIONS: kept conversation state, in RAM and on disk (data/sessions)
+    enabled: true        # SESSIONS: kept conversation state (data/sessions with disk on; RAM-only with disk off)
     slots: 1             # SESSION_SLOTS (TF_DSV41_SESSION_SLOTS): 1 keeps prefix KV caching working
     marks: false         # SESSION_MARKS (TF_DSV41_SESSION_MARKS): 0090-0092 extra prompt snapshots at the system block and a rewind point (0/off, 1/on)
     ramMiB: 256          # SESSION_RAM_MIB
+    disk: true           # SESSION_DISK: NVMe session tier under /sessions (false: RAM-only, no TF_DSV41_SESSION_DISK* env and no /sessions mount)
     diskGiB: 64          # SESSION_DISK_GIB
     residentGiB: ""        # SESSION_RESIDENT_GIB (TF_DSV41_SESSION_RESIDENT_GIB): optional cap on idle session state kept in the KV pool in GiB ("" = unlimited, 0 = none idle)
   # Every other variable of upstream's dsv41_engine_env, with upstream's defaults,
@@ -241,6 +251,7 @@ engine:
     TF_DSV41_OWN_PREFILL: "1"
     TF_DSV41_PF_DENSE: fused
     TF_DSV41_PF_DENSE_FP8: "1"         # PF_DENSE_FP8: sm_121 FP8 tensor-core EXL3 mul1 prefill
+    TF_DSV41_PF_MOE_FP8: "0"           # PF_MOE_FP8 (0129): opt-in sm_121 FP8 tensor-core routed MoE EXL3 prefill (requires GM_V2 != 0)
     TF_DSV41_PF_OVERLAP: "0"
     TF_DSV41_PF_OVERLAP_SITE: "0"
     TF_DSV41_PREDICTION: "1"           # PREDICTION: OpenAI `prediction` copy-drafting (0072)
@@ -257,12 +268,10 @@ engine:
     TF_DSV41_SAMPLED_CAL: "1"
     TF_DSV41_SAMPLING: "1"
     TF_DSV41_SCHEMA_PROMPT: "1"
-    TF_DSV41_SESSION_DISK_MIN: "1024"
     TF_DSV41_SHORT_IDX_SKIP: "1"
     TF_DSV41_SPEC_NUCLEUS: "1"
     TF_DSV41_STREAM_RB: "2"
     TF_DSV41_X3LD_EPI: "1"
-    TENSORFOLD_TOOL_GRAMMAR: "0"
     TF_DRAIN_S: "20"
     TF_SSE_KEEPALIVE_S: "15"
     TF_SSE_PACE: "1"                     # SSE_PACE: SSE pacing between server pushes (0078)

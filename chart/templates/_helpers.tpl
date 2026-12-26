@@ -94,6 +94,20 @@ app.kubernetes.io/component: {{ .component }}
 {{- if lt (int $s.pool) 1 }}{{ fail (printf "serving.pool is a positive integer, not %v" $s.pool) }}{{ end }}
 {{- if lt (int $s.maxTokens) 1 }}{{ fail (printf "serving.maxTokens is a positive integer, not %v" $s.maxTokens) }}{{ end }}
 {{- with $s.reasoningEffort }}{{ if not (has . (list "low" "medium" "high" "xhigh")) }}{{ fail (printf "serving.reasoningEffort is low, medium, high, xhigh or empty, not %s" .) }}{{ end }}{{ end }}
+{{- $tg := lower (toString $s.toolGrammar) -}}
+{{- if not (has $tg (list "true" "false" "0" "1")) }}{{ fail (printf "serving.toolGrammar must be a boolean, not %v" $s.toolGrammar) }}{{ end }}
+{{- with include "dsv41.optional" $s.temperature }}
+{{- if not (regexMatch "^[0-9]+(\\.[0-9]+)?$" .) }}{{ fail (printf "serving.temperature must be a non-negative number, not %s" .) }}{{ end }}
+{{- end }}
+{{- with include "dsv41.optional" $s.topP }}
+{{- if not (regexMatch "^(0\\.[0-9]*[1-9][0-9]*|1(\\.0+)?)$" .) }}{{ fail (printf "serving.topP must be a decimal above 0 and at most 1, not %s" .) }}{{ end }}
+{{- end }}
+{{- with include "dsv41.optional" $s.topK }}
+{{- if not (regexMatch "^(0|[1-9][0-9]{0,6})$" .) }}{{ fail (printf "serving.topK must be a non-negative integer, not %s" .) }}{{ end }}
+{{- end }}
+{{- with include "dsv41.optional" $s.minP }}
+{{- if not (regexMatch "^(0(\\.[0-9]+)?|1(\\.0+)?)$" .) }}{{ fail (printf "serving.minP must be a decimal from 0 to 1, not %s" .) }}{{ end }}
+{{- end }}
 {{- if not (has (toString .Values.model.variant) (list "stock" "derisked")) }}{{ fail (printf "model.variant is stock or derisked, not %v" .Values.model.variant) }}{{ end }}
 {{- if not (has (toString .Values.engine.kvSplit) (list "0" "1")) }}{{ fail "engine.kvSplit is 0 or 1" }}{{ end }}
 {{- $a := default dict .Values.attic -}}
@@ -110,6 +124,18 @@ app.kubernetes.io/component: {{ .component }}
 {{- /* upstream check_prefill_rows (no PF_4K in this chart): 32-2048, multiple of 16 */ -}}
 {{- $pr := get .Values.engine.env "TF_DSV41_PREFILL_ROWS" -}}
 {{- if and (not (kindIs "invalid" $pr)) (ne (toString $pr) "") (or (not (regexMatch "^[1-9][0-9]{1,3}$" (toString $pr))) (lt (int $pr) 32) (gt (int $pr) 2048) (ne (mod (int $pr) 16) 0)) }}{{ fail "engine.env.TF_DSV41_PREFILL_ROWS must be a multiple of 16 from 32 to 2048 (upstream check_prefill_rows)" }}{{ end -}}
+{{- with include "dsv41.optional" (get .Values.engine.env "TF_DSV41_PREFILL_SHARE") }}
+{{- if not (regexMatch "^(0\\.[0-9]*[1-9][0-9]*|1(\\.0+)?)$" .) }}{{ fail (printf "engine.env.TF_DSV41_PREFILL_SHARE must be a decimal above 0 and at most 1 (for example 0.65), not %s" .) }}{{ end }}
+{{- end }}
+{{- $po := lower (toString .Values.engine.preparedOnly) -}}
+{{- if not (has $po (list "true" "false" "0" "1")) }}{{ fail (printf "engine.preparedOnly must be a boolean, not %v" .Values.engine.preparedOnly) }}{{ end }}
+{{- with include "dsv41.optional" .Values.engine.preparedKey }}
+{{- if not (regexMatch "^[0-9a-fA-F]{64}$" .) }}{{ fail (printf "engine.preparedKey must be a 64-character hex digest, not %s" .) }}{{ end }}
+{{- end }}
+{{- $sd := lower (toString .Values.engine.sessions.disk) -}}
+{{- if not (has $sd (list "true" "false" "0" "1")) }}{{ fail (printf "engine.sessions.disk must be a boolean, not %v" .Values.engine.sessions.disk) }}{{ end }}
+{{- $va := lower (toString .Values.vision.adaptiveTokens) -}}
+{{- if not (has $va (list "true" "false" "0" "1")) }}{{ fail (printf "vision.adaptiveTokens must be a boolean, not %v" .Values.vision.adaptiveTokens) }}{{ end }}
 {{- /* upstream check_runtime_memory_knobs: the memory knobs are non-negative numbers, FLOOR_HARD_GIB is in (0, FLOOR_GIB], cache caps are ints */ -}}
 {{- $e := .Values.engine -}}
 {{- $nonneg := "^[0-9]+(\\.[0-9]+)?$" -}}
@@ -175,7 +201,6 @@ Returns YAML of a map; callers render it sorted with dsv41.envList.
   "TF_DSV41_ASSETS" "/assets"
   "TF_DSV41_ENGRAM_DIR" "/engram"
   "TF_DSV41_PREPARED" "/prepared"
-  "TF_DSV41_PREPARED_WRITE" "1"
   "TF_DSV41_CONTEXT" (toString (int $s.context))
   "TF_DSV41_POOL_TOKENS" (toString (int $s.pool))
   "TF_DSV41_SLOTS" (toString (int $s.parallelRequests))
@@ -189,16 +214,26 @@ Returns YAML of a map; callers render it sorted with dsv41.envList.
   "TF_DSV41_SESSION_SLOTS" (toString $e.sessions.slots)
   "TF_DSV41_SESSION_RAM_MIB" (toString $e.sessions.ramMiB)
   "TF_DSV41_SESSION_MARKS" (include "dsv41.bool" $e.sessions.marks)
-  "TF_DSV41_SESSION_DISK" "/sessions"
-  "TF_DSV41_SESSION_DISK_GIB" (toString $e.sessions.diskGiB)
   "TF_DSV41_CALIB_DIR" "/cache/calib"
   "TF_DSV41_FLOOR_GIB" (toString $e.floorGiB)
   "TF_DSV41_FLOOR_HARD_GIB" (toString $e.floorHardGiB)
   "TF_DSV41_STALL_EXIT_S" (toString $e.stallExitS)
   "TF_TP_PLAN_TIMEOUT" (toString $e.planTimeoutS)
   "TF_TP_KERNEL_IMAGE" "/opt/tensorfold/share/tp_mailbox.fatbin"
+  "TENSORFOLD_TOOL_GRAMMAR" (include "dsv41.bool" $s.toolGrammar)
   "HF_HUB_OFFLINE" "1"
 -}}
+{{- if eq (include "dsv41.bool" $e.preparedOnly) "1" -}}
+{{- $_ := set $m "TF_DSV41_PREPARED_ONLY" "1" -}}
+{{- else -}}
+{{- $_ := set $m "TF_DSV41_PREPARED_WRITE" "1" -}}
+{{- end -}}
+{{- with include "dsv41.optional" $e.preparedKey }}{{ $_ := set $m "TF_DSV41_PREPARED_KEY" . }}{{ end -}}
+{{- if eq (include "dsv41.bool" $e.sessions.disk) "1" -}}
+{{- $_ := set $m "TF_DSV41_SESSION_DISK" "/sessions" -}}
+{{- $_ := set $m "TF_DSV41_SESSION_DISK_GIB" (toString $e.sessions.diskGiB) -}}
+{{- $_ := set $m "TF_DSV41_SESSION_DISK_MIN" "1024" -}}
+{{- end -}}
 {{- with include "dsv41.optional" $e.serveDipGiB }}{{ $_ := set $m "TF_DSV41_SERVE_DIP_GIB" . }}{{ end -}}
 {{- with include "dsv41.optional" $e.postBootGiB }}{{ $_ := set $m "TF_DSV41_POST_BOOT_GIB" . }}{{ end -}}
 {{- with include "dsv41.optional" $e.sessions.residentGiB }}{{ $_ := set $m "TF_DSV41_SESSION_RESIDENT_GIB" . }}{{ end -}}
@@ -299,6 +334,10 @@ Returns YAML of a map; callers render it sorted with dsv41.envList.
 - {name: TENSORFOLD_THINKING_BUDGET_LOW, value: {{ $s.thinkingBudgetLow | default 0 | int | quote }}}
 - {name: TENSORFOLD_THINKING_BUDGET_MEDIUM, value: {{ $s.thinkingBudgetMedium | default 0 | int | quote }}}
 - {name: TENSORFOLD_LOOP_GUARD, value: {{ include "dsv41.bool" $s.loopGuard | quote }}}
+- {name: TENSORFOLD_TEMPERATURE, value: {{ include "dsv41.optional" $s.temperature | quote }}}
+- {name: TENSORFOLD_TOP_P, value: {{ include "dsv41.optional" $s.topP | quote }}}
+- {name: TENSORFOLD_TOP_K, value: {{ include "dsv41.optional" $s.topK | quote }}}
+- {name: TENSORFOLD_MIN_P, value: {{ include "dsv41.optional" $s.minP | quote }}}
 - {name: TENSORFOLD_EXTRA_ARGS, value: {{ $s.extraArgs | default "" | quote }}}
 - {name: TENSORFOLD_VISION, value: {{ include "dsv41.bool" $v.vision.enabled | quote }}}
 - {name: TENSORFOLD_VISION_PORT, value: {{ $v.vision.port | quote }}}
@@ -409,8 +448,12 @@ containers:
       - {name: models, mountPath: /assets, subPath: {{ include "dsv41.assetsSub" .root }}, readOnly: true}
       # weights-specific engine state: one set per model.variant
       - {name: models, mountPath: /prepared, subPath: {{ include "dsv41.stateSub" .root }}/prepared}
+{{- if eq (include "dsv41.bool" $v.engine.sessions.disk) "1" }}
       - {name: models, mountPath: /sessions, subPath: {{ include "dsv41.stateSub" .root }}/sessions}
+{{- end }}
       - {name: models, mountPath: /cache, subPath: {{ include "dsv41.stateSub" .root }}/cache}
+      # 0125 per-file digest cache (upstream mounts <runtime cache>/file-digests here)
+      - {name: models, mountPath: /root/.cache/tensorfold/file-digests, subPath: {{ include "dsv41.stateSub" .root }}/cache/file-digests}
 {{- if ne (toString $v.attic.mode) "0" }}
       # spark-attic (upstream start.sh): the host's atticd socket and key
       - {name: attic, mountPath: /run/spark-attic}
@@ -441,7 +484,7 @@ containers:
     command: [python3, /vision/vision_encoder.py, --model, /model, --host, 127.0.0.1,
               --port, {{ $v.vision.port | quote }}, --max-images, {{ $v.vision.maxImages | quote }},
               --max-rows, {{ $v.vision.maxRows | quote }}, --idle-unload-s,
-              {{ $v.vision.idleUnloadS | default 0 | int | quote }}, --cache-mib, {{ $v.vision.embedCacheMiB | default 0 | int | quote }}]
+              {{ $v.vision.idleUnloadS | default 0 | int | quote }}, --cache-mib, {{ $v.vision.embedCacheMiB | default 0 | int | quote }}{{ if eq (include "dsv41.bool" $v.vision.adaptiveTokens) "1" }}, --adaptive-tokens{{ end }}]
     env:
 {{- /* upstream start.sh: VISION_PRELOAD=0 when VISION_IDLE_UNLOAD_S>0 (weights stay off the host during boot) */}}
 {{- $idle := int ($v.vision.idleUnloadS | default 0) }}

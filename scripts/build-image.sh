@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Build the engine image (zig/Dockerfile + zig/patches-upstream: Mia's 74 GB10/TP2
-# patches on upstream ashhart/TensorFold) on an arm64 host with Docker, usually
+# Build the engine image (zig/Dockerfile + zig/patches-upstream: upstream's
+# GB10/TP2 patches on ashhart/TensorFold) on an arm64 host with Docker (BuildKit), usually
 # one of the Sparks, then push it to a registry and/or import it into k3s's
 # containerd on the GPU nodes. Run from your workstation; the build host is
 # reached over SSH and gets only zig/Dockerfile and zig/patches-upstream (the
@@ -89,7 +89,7 @@ ssh_q "${BUILD_HOST}" "set -e
   have=\$(docker image inspect -f '{{index .Config.Labels \"tf.hash\"}}' '${IMAGE}' 2>/dev/null || true)
   if [ '${REBUILD}' = 0 ] && [ \"\$have\" = '${HASH}' ]; then echo 'already built'; exit 0; fi
   docker image inspect '${BASE_IMAGE}' >/dev/null 2>&1 || docker pull '${BASE_IMAGE}'
-  docker build ${nocache} -t '${IMAGE}' -f ${CTX}/Dockerfile \
+  DOCKER_BUILDKIT=1 docker build ${nocache} -t '${IMAGE}' -f ${CTX}/Dockerfile \
     --build-arg BASE_IMAGE='${BASE_IMAGE}' --build-arg TF_REPO='${TF_REPO}' --build-arg TF_REF='${TF_REF}' \
     --build-arg ZIG_VERSION='${ZIG_VERSION}' \
     --build-arg ZIG_SHA256='${ZIG_SHA256}' --build-arg ZIG_MIRRORS='${ZIG_MIRRORS}' \

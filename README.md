@@ -17,9 +17,14 @@ on a k3s cluster instead of `./start.sh` and Docker:
   removed by domain weight modification), as `DeepSeek-V4.1-Flash-1214-DERISKED`.
   Fetch it with `scripts/prepare-model.sh --variant derisked` (or `both`).
 - **Engine:** upstream [ashhart/TensorFold](https://github.com/ashhart/TensorFold)
-  (`83b5b7f1`, `dsv41-serve`, TP=2) with **upstream's 117 GB10/TP2 patches**
-  (`zig/patches-upstream`, 0001-0118) baked into the image this repository builds, and the
-  GPU vision/video sidecar (`dsv41-vision`) beside rank 0.
+- **Engine:** upstream [ashhart/TensorFold](https://github.com/ashhart/TensorFold)
+  (`83b5b7f1`, `dsv41-serve`, TP=2) with **upstream's 134 GB10/TP2 patches**
+  (`zig/patches-upstream`, 0001-0135) baked into the image this repository builds, and the
+  GPU vision/video sidecar (`dsv41-vision`) beside rank 0. The v1.6.1 sync also
+  brings prepared-only boot (`engine.preparedOnly`), RAM-only sessions
+  (`engine.sessions.disk`), tool-grammar and sampling defaults
+  (`serving.toolGrammar`, `.temperature`/`.topP`/`.topK`/`.minP`), and
+  adaptive vision tokens (`vision.adaptiveTokens`).
 - **API:** OpenAI-compatible (and Anthropic Messages), model id
   `DeepSeek-V4.1-Flash-1214`, port 8888 on the leader.
 
@@ -62,6 +67,9 @@ SYNC.md, ENVS.md        what was ported and how; every setting's chart value
 - **Disk:** ~480 GiB on each node (checkpoint ~198 GiB, Engram shards ~189 GiB,
   the rank's packed tables ~94 GiB, assets), plus the engine's prepared cache and
   up to 64 GiB of sessions, plus ~30 GB for the image.
+- **Docker BuildKit** (when building the image yourself): `zig/Dockerfile` is
+  multi-stage with heredoc `RUN`s and cache mounts (the `image.yml` workflow
+  builds it on GitHub's arm64 runner).
 
 ## Quick start
 

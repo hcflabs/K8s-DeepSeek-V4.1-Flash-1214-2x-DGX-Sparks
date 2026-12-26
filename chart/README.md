@@ -81,6 +81,11 @@ upstream's defaults; the chart's own values (`serving.*`, `engine.*`,
 container, whose AOT enumeration must see the serving environment. Override a
 key in `engine.env`, or set it to `null` to drop it.
 
+`engine.preparedOnly: true` boots from verified `/prepared` images and
+`manifest.json` without raw checkpoint shards; `engine.sessions.disk: false`
+keeps sessions RAM-only and omits the `/sessions` mount. See `SYNC.md` and
+`ENVS.md` for the full sync mapping.
+
 ## Memory
 
 A Spark's GPU shares its memory with the host; a rank that takes it all

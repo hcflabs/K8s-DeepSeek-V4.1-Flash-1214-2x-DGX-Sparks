@@ -45,12 +45,22 @@ die() { log "FATAL: $*"; exit 1; }
 
 [[ "${RANK}" == 0 || "${RANK}" == 1 ]] || die "TENSORFOLD_NODE_RANK is 0 or 1, not ${RANK}"
 [[ "${CONTEXT}" =~ ^[1-9][0-9]*$ ]] || die "TENSORFOLD_CONTEXT is a positive integer, not ${CONTEXT}"
-mkdir -p "${ROOT}/${STATE_SUB}/prepared" "${ROOT}/${STATE_SUB}/sessions" "${ROOT}/${STATE_SUB}/cache/calib" "${A}/aot"
+mkdir -p "${ROOT}/${STATE_SUB}/prepared" "${ROOT}/${STATE_SUB}/sessions" "${ROOT}/${STATE_SUB}/cache/calib" "${ROOT}/${STATE_SUB}/cache/file-digests" "${A}/aot"
 
 # ── 1. the checkpoint (upstream prepare.sh step 3: an EXL3 mul1 checkpoint) ──
-for f in config.json tokenizer.json model.safetensors.index.json; do
-  [[ -s "/model/${f}" ]] || die "${CKPT_SUB}/ is missing ${f} (run scripts/prepare-model.sh$([[ "${CKPT_SUB}" == checkpoint ]] || echo " --variant derisked") for this node)"
-done
+PREPARED_ONLY="${TF_DSV41_PREPARED_ONLY:-0}"
+PREPARED_KEY="${TF_DSV41_PREPARED_KEY:-}"
+[[ "${PREPARED_ONLY}" =~ ^[01]$ ]] || die "TF_DSV41_PREPARED_ONLY must be 0 or 1, not ${PREPARED_ONLY}"
+[[ -z "${PREPARED_KEY}" || "${PREPARED_KEY}" =~ ^[0-9a-fA-F]{64}$ ]] || die "TF_DSV41_PREPARED_KEY must be a 64-character hex digest, not ${PREPARED_KEY}"
+if [[ "${PREPARED_ONLY}" == 1 ]]; then
+  for f in config.json tokenizer.json; do
+    [[ -s "/model/${f}" ]] || die "${CKPT_SUB}/ is missing ${f} (needed by the HTTP frontend even with PREPARED_ONLY=1)"
+  done
+else
+  for f in config.json tokenizer.json model.safetensors.index.json; do
+    [[ -s "/model/${f}" ]] || die "${CKPT_SUB}/ is missing ${f} (run scripts/prepare-model.sh$([[ "${CKPT_SUB}" == checkpoint ]] || echo " --variant derisked") for this node)"
+  done
+fi
 [[ -f "${ROOT}/${CKPT_SUB}.ref" ]] && log "checkpoint: $(cat "${ROOT}/${CKPT_SUB}.ref") (${CKPT_SUB}/)"
 python3 -I -c '
 import json, sys
@@ -119,9 +129,19 @@ if [[ ! -s "${A}/sigs.json" ]]; then
 fi
 
 # Both ranks' needs, as upstream (one assets folder for the pair): the same aot/ on both nodes.
+# Enumerate both ranks at once: each is about one CPU core for minutes and under 100 MB.
+NEEDS_PIDS=()
+trap 'kill "${NEEDS_PIDS[@]}" 2>/dev/null || true' EXIT
 for r in 0 1; do
   log "Triton AOT needs for rank ${r} (CONTEXT=${TF_DSV41_CONTEXT:-?}, POOL_TOKENS=${TF_DSV41_POOL_TOKENS:-?}, SLOTS=${TF_DSV41_SLOTS:-?}, DRAFTS=${TF_DSV41_DRAFTS:-?})"
-  TF_TP_RANK="${r}" tf-dsv41-assets aot-needs "${A}/sigs.json" "${A}/needs-r${r}.json" || die "tf-dsv41-assets aot-needs failed for rank ${r}"
+  TF_TP_RANK="${r}" tf-dsv41-assets aot-needs "${A}/sigs.json" "${A}/needs-r${r}.json" &
+  NEEDS_PIDS+=($!)
+done
+for r in 0 1; do wait "${NEEDS_PIDS[$r]}" || die "tf-dsv41-assets aot-needs failed for rank ${r}"; done
+NEEDS_PIDS=()
+trap - EXIT
+
+for r in 0 1; do
   log "compiling missing sm_121 Triton AOT cubins for rank ${r}"
   python3 /tools/triton_fill.py compile --py /ref/src --needs "${A}/needs-r${r}.json" \
     --options /tools/dsv41_triton_options.json --arch 121 --have "${A}/aot" --out "${A}/aot" ||
