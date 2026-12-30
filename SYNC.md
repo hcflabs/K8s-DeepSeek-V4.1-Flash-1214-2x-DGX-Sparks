@@ -4,13 +4,12 @@ Derived from `MiaAI-Lab/DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks` (git remote
 `upstream`, read-only). This repository started as a copy of it; the Docker
 launcher was replaced by a Helm chart.
 
-- **Pinned upstream ref:** `main` at `1035d44` (2026-12-23, v1.6.1; 134 engine
-  patches, `zig/patches-upstream/0001`-`0135`, and 2 inputs patches in
-  `zig/patches-inputs/`, which upstream's Dockerfile no longer applies).
+- **Pinned upstream ref:** `main` at `ca808fb` (2026-12-29, v1.6.1 + patch 0136;
+  135 engine patches, `zig/patches-upstream/0001`-`0136`, and 2 inputs patches
+  in `zig/patches-inputs/`, which upstream's Dockerfile no longer applies).
 - **Engine:** upstream [ashhart/TensorFold](https://github.com/ashhart/TensorFold)
   at `TF_REF` `83b5b7f1`; Zig 0.17.0 on `nvcr.io/nvidia/pytorch:26.07-py3`. The
   pins are in `scripts/image.env`, copied from upstream `scripts/config.sh`.
-- **Image:** upstream publishes none (`publish-image.sh` has no `GHCR_IMAGE`), so
 - **Image:** upstream publishes none (`publish-image.sh` has no `GHCR_IMAGE`), so
   this repo builds `ghcr.io/hcflabs/dsv41-flash-1214-tensorfold:dsv41-mul1-tp2-<hash>`
   from `zig/` unchanged (`scripts/build-image.sh`, `.github/workflows/image.yml`).
@@ -114,7 +113,7 @@ Differences, on purpose:
 
 ```bash
 git fetch upstream
-git diff 1035d44 upstream/main --stat -- zig scripts/config.sh start.sh scripts/prepare.sh scripts/generate_assets.sh tools/vision
+git diff ca808fb upstream/main --stat -- zig scripts/config.sh start.sh scripts/prepare.sh scripts/generate_assets.sh tools/vision
 ```
 
 - `zig/**`: take it (`git checkout upstream/main -- zig`), then

@@ -17,14 +17,14 @@ on a k3s cluster instead of `./start.sh` and Docker:
   removed by domain weight modification), as `DeepSeek-V4.1-Flash-1214-DERISKED`.
   Fetch it with `scripts/prepare-model.sh --variant derisked` (or `both`).
 - **Engine:** upstream [ashhart/TensorFold](https://github.com/ashhart/TensorFold)
-- **Engine:** upstream [ashhart/TensorFold](https://github.com/ashhart/TensorFold)
-  (`83b5b7f1`, `dsv41-serve`, TP=2) with **upstream's 134 GB10/TP2 patches**
-  (`zig/patches-upstream`, 0001-0135) baked into the image this repository builds, and the
+  (`83b5b7f1`, `dsv41-serve`, TP=2) with **upstream's 135 GB10/TP2 patches**
+  (`zig/patches-upstream`, 0001-0136) baked into the image this repository builds, and the
   GPU vision/video sidecar (`dsv41-vision`) beside rank 0. The v1.6.1 sync also
   brings prepared-only boot (`engine.preparedOnly`), RAM-only sessions
   (`engine.sessions.disk`), tool-grammar and sampling defaults
-  (`serving.toolGrammar`, `.temperature`/`.topP`/`.topK`/`.minP`), and
-  adaptive vision tokens (`vision.adaptiveTokens`).
+  (`serving.toolGrammar`, `.temperature`/`.topP`/`.topK`/`.minP`), adaptive vision
+  tokens (`vision.adaptiveTokens`), and patch 0136's whole and streamed parsing of
+  well-formed unoffered DSML tool calls.
 - **API:** OpenAI-compatible (and Anthropic Messages), model id
   `DeepSeek-V4.1-Flash-1214`, port 8888 on the leader.
 
