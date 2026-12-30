@@ -11,7 +11,7 @@ image:
   # Built from zig/ by scripts/build-image.sh (or the image workflow): upstream
   # publishes none. The tag is scripts/image-tag.sh's (CI checks it matches).
   repository: ghcr.io/hcflabs/dsv41-flash-1214-tensorfold
-  tag: "dsv41-mul1-tp2-84df67098562"
+  tag: "dsv41-mul1-tp2-fc426bea2c73"
   digest: ""            # optional immutable pin, e.g. "sha256:..."
   pullPolicy: IfNotPresent
 imagePullSecrets: []
